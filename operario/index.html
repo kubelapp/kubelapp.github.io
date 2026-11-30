@@ -150,7 +150,8 @@
 
 <script>
 /* =====================================================================
-   KUBEL Operario v2.7 — web app (iPhone: añadir a inicio · Android: APK)
+   KUBEL Operario v2.8 — web app (iPhone: añadir a inicio · Android: APK)
+   v2.8: GPS «Cómo llegar» arreglado: limpia la dirección del portal (quita piso/puerta/escalera/garaje/trastero que venían pegados al número, arregla acentos mal codificados, deshace el CP duplicado en la población) y ancla la búsqueda al CP + municipio + España, para que no mande a una calle con el mismo nombre en otra ciudad.
    v2.7: Cliente: «Teléfonos para llamar» con todos los teléfonos detallados por persona —asegurado, perjudicado, administrador, inquilino…— de ONRED «Personas Relacionadas», de SIGMA y los escritos sueltos en los comentarios del servicio, no solo los dos del asegurado.
    v2.6: el informe y sus fotos se guardan en el móvil (IndexedDB) antes de subir; cada foto se reintenta 5 veces;
    si no se puede, queda en cola y se sube sola (al abrir, al volver a la app, al recuperar cobertura y cada minuto).
@@ -170,6 +171,36 @@ const fRel = (iso) => { const h = hoyISO(); return iso === h ? 'Hoy' : iso === s
 const hCorta = (h) => (h ? h.slice(0, 5) : '');
 const fHora = (ts) => { const d = new Date(ts); return `${dos(d.getDate())}/${dos(d.getMonth() + 1)} ${dos(d.getHours())}:${dos(d.getMinutes())}`; };
 const dirCompleta = (p) => [p?.direccion, p?.codigo_postal, p?.poblacion].filter(Boolean).join(', ');
+// ---------- Dirección para el GPS (robusta contra el texto de los portales) ----------
+// Arregla acentos/ordinales mal codificados (UTF-8 leído como Latin-1)
+const arreglaTexto = (s) => String(s || '')
+  .replace(/Ã‚?º|Â°|Âº/g, 'º').replace(/Ã‚?ª|Âª/g, 'ª')
+  .replace(/Ã‘/g, 'Ñ').replace(/Ã±/g, 'ñ')
+  .replace(/Ã¡/g, 'á').replace(/Ã©/g, 'é').replace(/Ã­/g, 'í').replace(/Ã³/g, 'ó').replace(/Ãº(?![A-Za-z])/g, 'ú')
+  .replace(/Ã\u0081/g, 'Á').replace(/Ã‰/g, 'É').replace(/Ã/g, 'Í');
+// Calle + número de portal, cortando lo que va DETRÁS del número (piso, puerta, escalera, garaje, trastero…);
+// respeta calles con número en el nombre (p. ej. «Primero de Junio 135») y la «Y» de la calle (p. ej. «Ramón y Cajal»).
+const calleNumero = (d) => {
+  d = arreglaTexto(d).replace(/\s+/g, ' ').trim();
+  const m = d.match(/^(.*?[A-Za-zÀ-ÿ][.,\sºªNn]*?\d+)(?![A-Za-zÀ-ÿ])(?!\s*(?:DE|DEL)\b)/i);
+  return m ? m[1].replace(/\s*,\s*$/, '').replace(/\bN[ºª]?\s*(\d)/i, '$1').trim() : d;
+};
+// Población sin el CP duplicado delante («47013 Valladolid» → «Valladolid»)
+const pobLimpia = (pob, cp) => {
+  pob = arreglaTexto(pob).trim().replace(/^\s*\d{5}\s+/, '');
+  if (cp) pob = pob.replace(new RegExp('^\\s*' + cp + '\\s+'), '');
+  return pob;
+};
+// Texto de destino que se le pasa a Google Maps, anclado a CP + municipio + España
+const destinoNav = (p) => {
+  const cp = String(p?.codigo_postal || '').trim();
+  const pob = pobLimpia(p?.poblacion, cp);
+  const calle = (cp || pob) ? calleNumero(p?.direccion) : arreglaTexto(p?.direccion).trim();
+  const partes = [], vistos = new Set();
+  [calle, cp, pob, 'España'].forEach((x) => { x = (x || '').trim(); const k = x.toLowerCase(); if (x && !vistos.has(k)) { vistos.add(k); partes.push(x); } });
+  return partes.join(', ');
+};
+const urlNav = (dest) => 'https://www.google.com/maps/dir/?api=1&destination=' + encodeURIComponent(dest) + '&travelmode=driving';
 const EST = { pendiente: 'Pendiente', hecho: 'Hecho', no_realizado: 'No realizado' };
 const SELECT_ASIG = `id, fecha, hora, orden, tipo, estado, notas,
   parte:partes!asignaciones_parte_id_fkey(id, numero_servicio, asegurado, telefono, telefono2, telefono_perjudicado, telefono_perjudicado2, sigma_telefonos, onred_ficha, onred_bitacora, direccion, poblacion, codigo_postal, gremio, descripcion, urgente, estado, notas_oficina, aseguradora, poliza)`;
@@ -406,7 +437,7 @@ function abrirParte(i) { ir('parte', listaDia[i]); }
 
 function abrirMapa(url) { window.open(url, '_blank', 'noopener'); }
 function abrirRuta() {
-  let dirs = listaDia.filter((a) => a.estado === 'pendiente').map((a) => dirCompleta(a.parte));
+  let dirs = listaDia.filter((a) => a.estado === 'pendiente').map((a) => destinoNav(a.parte));
   if (!dirs.length) return;
   if (dirs.length > 10) { aviso('Google Maps admite 10 paradas: se abren las 10 primeras'); dirs = dirs.slice(0, 10); }
   let url = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(dirs[dirs.length - 1])}&travelmode=driving`;
@@ -449,7 +480,7 @@ async function pintarParte() {
       <div class="etiquetas"><span class="et ${a.estado}">${EST[a.estado]}</span>${p.urgente ? '<span class="et urg">URGENTE</span>' : ''}${a.tipo === 'repaso' ? '<span class="et repaso">Repaso</span>' : ''}</div>
       <div class="cita">${fLarga(a.fecha)}${a.hora ? ' · ' + hCorta(a.hora) : ''}</div>
       <div class="seccion"><h4>Dirección</h4><div class="grande">${esc(dir)}</div>
-        <button class="boton" style="margin-top:12px" onclick="abrirMapa('https://www.google.com/maps/dir/?api=1&destination='+encodeURIComponent(${esc(JSON.stringify(dir))})+'&travelmode=driving')">🧭&nbsp; Cómo llegar</button></div>
+        <button class="boton" style="margin-top:12px" onclick="abrirMapa(${esc(JSON.stringify(urlNav(destinoNav(p))))})">🧭&nbsp; Cómo llegar</button></div>
       <div class="seccion"><h4>Cliente</h4><div class="grande">${esc(p.asegurado || 'Sin nombre')}</div>
         ${tels.length ? tels.map((t) => `<a class="tel" href="tel:${esc(String(t.n).replace(/\D/g, ''))}"><span>📞&nbsp; ${esc(t.n)}${t.d ? `<br><small class="suave">${esc(t.d)}</small>` : ''}</span><span>Llamar</span></a>`).join('') : '<div class="suave">Sin teléfono</div>'}</div>
       ${p.aseguradora || p.poliza ? `<div class="seccion"><h4>Seguro</h4>${p.aseguradora ? `<div class="grande">${esc(p.aseguradora)}</div>` : ''}${p.poliza ? `<div class="suave">Póliza: ${esc(p.poliza)}</div>` : ''}</div>` : ''}
