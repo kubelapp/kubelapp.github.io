@@ -150,7 +150,8 @@
 
 <script>
 /* =====================================================================
-   KUBEL Operario v2.8 — web app (iPhone: añadir a inicio · Android: APK)
+   KUBEL Operario v2.9 — web app (iPhone: añadir a inicio · Android: APK)
+   v2.9: subida de informes más robusta. Si la oficina cambió o quitó el servicio mientras el operario tenía el informe abierto, el guardado fallaba (RLS/clave foránea) y la app reintentaba en bucle con un error técnico, dejando la foto subida pero el informe sin guardar. Ahora ese fallo se detecta como definitivo: deja de reintentar, avisa con un mensaje claro («la oficina cambió el servicio; avísales») y ofrece botón «Reintentar» por si lo vuelven a asignar. El informe y las fotos no se pierden del móvil.
    v2.8: GPS «Cómo llegar» arreglado: limpia la dirección del portal (quita piso/puerta/escalera/garaje/trastero que venían pegados al número, arregla acentos mal codificados, deshace el CP duplicado en la población) y ancla la búsqueda al CP + municipio + España, para que no mande a una calle con el mismo nombre en otra ciudad.
    v2.7: Cliente: «Teléfonos para llamar» con todos los teléfonos detallados por persona —asegurado, perjudicado, administrador, inquilino…— de ONRED «Personas Relacionadas», de SIGMA y los escritos sueltos en los comentarios del servicio, no solo los dos del asegurado.
    v2.6: el informe y sus fotos se guardan en el móvil (IndexedDB) antes de subir; cada foto se reintenta 5 veces;
@@ -217,6 +218,19 @@ function mensaje(e) {
   if (/JWT expired/i.test(m)) return 'La sesión ha caducado. Vuelve a entrar.';
   return m;
 }
+// ¿El fallo al guardar el informe es DEFINITIVO (no se arregla reintentando)?
+// Caso típico: la oficina cambió o quitó el servicio mientras el operario lo tenía abierto,
+// así que RLS rechaza el insert (42501) o una clave foránea ya no existe (23503). La foto ya
+// está subida (sube con otra política), pero el informe no puede guardarse: no sirve reintentar.
+function esDefinitivo(e) {
+  const c = String(e?.code || '');
+  const m = (e?.message || '') + ' ' + (e?.details || '') + ' ' + (e?.hint || '');
+  if (/timeout|Failed to fetch|NetworkError|Load failed|gateway|temporarily|\b429\b|\b50\d\b/i.test(m)) return false; // temporal
+  if (/JWT|token|sesión/i.test(m)) return false; // la sesión caduca y se refresca sola
+  return ['42501', '23503', '23502', '23514'].includes(c)
+      || /row-level security|foreign key|is not present in table|not-null|check constraint/i.test(m);
+}
+const MSG_DEFINITIVO = 'La oficina ha cambiado o ha quitado este servicio, así que el informe ya no se puede guardar en él. Avisa a la oficina: tu informe y tus fotos siguen guardados en este móvil y, si lo vuelven a asignar, pulsa «Reintentar».';
 function aviso(t, ms = 2600) { const a = $('#aviso'); a.textContent = t; a.classList.remove('oculto'); clearTimeout(aviso.t); aviso.t = setTimeout(() => a.classList.add('oculto'), ms); }
 
 // Hoja de confirmación (sustituye a confirm(), que en apps instaladas queda feo)
@@ -689,7 +703,9 @@ async function enviarInforme() {
 
   // 2) Se sube (cada foto con varios reintentos). Si no se puede ahora, queda en cola y se sube sola.
   const ok = await conCandado(() => subirInforme(informeId, (txt, pct) => { if ($('#i-prog')) progreso(txt, pct); }));
+  const guardado = ok ? null : await KDB.leer('cola', informeId).catch(() => null);
   if (ok) await informar('Informe enviado ✅', 'La oficina ya lo puede ver.');
+  else if (guardado?.definitivo) await informar('No se puede guardar ⚠️', guardado.error);
   else if (!KDB.persistente) await informar('Pendiente de subir ⚠️', 'Ahora mismo no se ha podido subir todo. Este móvil no deja guardarlo de forma permanente: NO cierres la app hasta que salga «Informe pendiente subido ✅». Se reintenta solo cada minuto.');
   else await informar('Guardado en el móvil 📱', 'Ahora mismo no se ha podido subir todo (sin cobertura o el servidor va lento).\n\nEl informe y las fotos están guardados en este móvil y se subirán solos en cuanto se pueda. Puedes seguir trabajando.\n\nCuando tengas cobertura, abre la app un momento para que termine. No cierres sesión ni borres la app.');
   estado.pantalla = 'dia';
@@ -799,7 +815,9 @@ async function subirInforme(id, alProgreso = () => {}) {
     estadoCola = '';
     return true;
   } catch (e) {
-    it.error = mensaje(e); it.intento_en = new Date().toISOString();
+    it.definitivo = esDefinitivo(e);
+    it.error = it.definitivo ? MSG_DEFINITIVO : mensaje(e);
+    it.intento_en = new Date().toISOString();
     try { await KDB.poner('cola', it); } catch {}
     estadoCola = '';
     return false;
@@ -812,7 +830,12 @@ async function procesarCola() {
     const lista = await colaMia();
     let subidos = 0;
     for (const it of lista) {
-      if (!(await subirInforme(it.id))) break; // si una falla, se espera a la próxima vuelta
+      if (it.definitivo) continue; // la oficina cambió el servicio: no insistir, espera reintento manual
+      if (!(await subirInforme(it.id))) {
+        const fresco = await KDB.leer('cola', it.id).catch(() => null);
+        if (fresco?.definitivo) continue; // definitivo: no bloquea los demás de la cola
+        break; // fallo temporal: se reintenta en la próxima vuelta
+      }
       subidos++;
     }
     if (subidos) {
@@ -826,10 +849,26 @@ async function pintarCola() {
   const b = $('#banda-cola'); if (!b) return;
   const lista = await colaMia();
   if (!lista.length) { b.innerHTML = ''; return; }
-  const n = lista.length, err = lista.find((x) => x.error)?.error;
+  const n = lista.length;
+  const def = lista.find((x) => x.definitivo);
+  if (def && !estadoCola) { // uno o más no se pueden guardar porque la oficina cambió el servicio
+    const nd = lista.filter((x) => x.definitivo).length;
+    b.innerHTML = `<div class="banda cola error"><span>⚠️ ${nd} informe${nd === 1 ? '' : 's'} no se ${nd === 1 ? 'ha' : 'han'} podido guardar
+      <small>${esc(def.error)}</small></span>
+      <button onclick="reintentarCola()">Reintentar</button></div>`;
+    return;
+  }
+  const err = lista.find((x) => x.error && !x.definitivo)?.error;
   b.innerHTML = `<div class="banda cola ${err && !estadoCola ? 'error' : ''}"><span>📤 ${n} informe${n === 1 ? '' : 's'} guardado${n === 1 ? '' : 's'} en el móvil, sin subir
     <small id="cola-estado">${esc(estadoCola || (err ? 'Último intento: ' + err : 'Se subirán solos en cuanto haya conexión.'))}</small></span>
     <button onclick="procesarCola()">Subir ahora</button></div>`;
+}
+// Reintento manual de los informes que quedaron bloqueados (p. ej. tras volver a asignarlos la oficina)
+async function reintentarCola() {
+  for (const it of await colaMia()) {
+    if (it.definitivo) { it.definitivo = false; it.error = null; try { await KDB.poner('cola', it); } catch {} }
+  }
+  procesarCola();
 }
 function pintarColaEstado() { const e = $('#cola-estado'); if (e && estadoCola) e.textContent = estadoCola; }
 
