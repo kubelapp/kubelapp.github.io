@@ -808,8 +808,15 @@ async function contarSinRevisar() {
 async function recargarRobots() {
   const b = $('#btn-recargar'); const t = b ? b.textContent : '';
   if (b) { b.disabled = true; b.textContent = '…'; }
-  try { await Promise.all([cargarSigma(), cargarTasho(), cargarOnred()]); aviso('🔄 Estado de los robots actualizado'); }
-  catch { aviso('⚠️ No se pudo actualizar; comprueba la conexión'); }
+  try {
+    await Promise.all([cargarSigma(), cargarTasho(), cargarOnred()]);
+    // Si hay abierta la ventana de un robot, repintarla con los datos recién leídos
+    const h = $('#modal')?.querySelector('h3'); const titulo = h ? h.textContent : '';
+    if (/Robot SIGMA/.test(titulo)) modalSigma();
+    else if (/Robot TASHO/.test(titulo)) modalTasho();
+    else if (/ONRED/.test(titulo)) modalOnred();
+    aviso('🔄 Estado de los robots actualizado');
+  } catch { aviso('⚠️ No se pudo actualizar; comprueba la conexión'); }
   finally { if (b) { b.disabled = false; b.textContent = t; } }
 }
 // ---------- SIGMA (robot que lee el portal cada 15 min) ----------
