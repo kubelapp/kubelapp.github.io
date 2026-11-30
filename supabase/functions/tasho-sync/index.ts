@@ -499,5 +499,10 @@ Deno.serve(async (req) => {
     const msg = (e as Error).message;
     try { await registrar(false, { pasos: ses.pasos.slice(-12) }, msg, inicioD); } catch { /* nada */ }
     return json({ ok: false, error: msg, pasos: ses.pasos.slice(-12) });
-  } finally { await ses.salir(); }
+  } finally {
+    // No cerramos la sesión del robot: salir.php invalida la sesión de la
+    // cuenta en el servidor (no solo la de este TOKEN), así que echaría al
+    // usuario que esté dentro del portal con la misma cuenta. La sesión del
+    // robot caduca sola por tiempo de inactividad.
+  }
 });
