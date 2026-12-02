@@ -1,6 +1,6 @@
 // Service worker: permite instalar la app y abrirla aunque falle la cobertura.
 // Siempre intenta la red primero (para tener lo último) y si no hay, usa la copia guardada.
-const CACHE = 'kubel-operario-v2.9';
+const CACHE = 'kubel-operario-v3.0';
 const BASICOS = ['./', 'index.html', 'manifest.webmanifest', 'iconos/icono-192.png', '../comun/config.js', '../comun/cargar-supabase.js', '../comun/avisos.js', '../comun/acceso.js'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(BASICOS)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', (e) => {
@@ -33,7 +33,7 @@ self.addEventListener('push', (e) => {
 });
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();
-  const url = (e.notification.data && e.notification.data.url) || self.registration.scope;
+  const url = (e.notification.data && e.notificacion.data.url) || self.registration.scope;
   e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((cs) => {
     for (const c of cs) {
       if (c.url.startsWith(self.registration.scope)) {
