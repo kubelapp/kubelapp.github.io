@@ -54,6 +54,11 @@
   .fi-visor{position:fixed;inset:0;background:rgba(0,0,0,.92);z-index:50;display:flex;align-items:center;justify-content:center}
   .fi-visor img{max-width:100%;max-height:100%;object-fit:contain}
   .fi-visor .x{position:absolute;top:calc(12px + env(safe-area-inset-top));right:12px;color:#fff;font-size:15px;background:rgba(255,255,255,.18);border-radius:18px;padding:6px 12px}
+  /* Firma del cliente (v3.0) */
+  .f-lienzo{width:100%;height:40vh;max-height:340px;background:#fff;border:2px dashed var(--borde);border-radius:12px;touch-action:none;display:block}
+  .f-pie{display:flex;justify-content:space-between;align-items:center;margin:6px 2px 0;color:var(--suave);font-size:13px}
+  .f-aviso{background:#FBEDE0;border:1px solid #F0C9A3;color:#8A4B12;border-radius:10px;padding:10px 12px;font-size:14px;margin-top:8px}
+  .f-ok{color:var(--ok);font-weight:700}
   .seccion h4{margin:0 0 8px;font-size:12px;color:var(--suave);text-transform:uppercase;letter-spacing:.6px}
   .grande{font-size:17px;font-weight:700}
   .suave{color:var(--suave);font-size:13px}
@@ -150,7 +155,8 @@
 
 <script>
 /* =====================================================================
-   KUBEL Operario v2.9 — web app (iPhone: añadir a inicio · Android: APK)
+   KUBEL Operario v3.0 — web app (iPhone: añadir a inicio · Android: APK)
+   v3.0: firma del cliente obligatoria en los servicios de SIGMA. En la pantalla del servicio aparece el recuadro «Firma del cliente»; hasta recogerla, el botón «Hacer informe y fotos» queda bloqueado. La firma se guarda vectorial (trazos) en la asignación y se sube sola si no hay cobertura, como los informes. Solo afecta a SIGMA; el resto de compañías no cambian.
    v2.9: subida de informes más robusta. Si la oficina cambió o quitó el servicio mientras el operario tenía el informe abierto, el guardado fallaba (RLS/clave foránea) y la app reintentaba en bucle con un error técnico, dejando la foto subida pero el informe sin guardar. Ahora ese fallo se detecta como definitivo: deja de reintentar, avisa con un mensaje claro («la oficina cambió el servicio; avísales») y ofrece botón «Reintentar» por si lo vuelven a asignar. El informe y las fotos no se pierden del móvil.
    v2.8: GPS «Cómo llegar» arreglado: limpia la dirección del portal (quita piso/puerta/escalera/garaje/trastero que venían pegados al número, arregla acentos mal codificados, deshace el CP duplicado en la población) y ancla la búsqueda al CP + municipio + España, para que no mande a una calle con el mismo nombre en otra ciudad.
    v2.7: Cliente: «Teléfonos para llamar» con todos los teléfonos detallados por persona —asegurado, perjudicado, administrador, inquilino…— de ONRED «Personas Relacionadas», de SIGMA y los escritos sueltos en los comentarios del servicio, no solo los dos del asegurado.
@@ -203,8 +209,11 @@ const destinoNav = (p) => {
 };
 const urlNav = (dest) => 'https://www.google.com/maps/dir/?api=1&destination=' + encodeURIComponent(dest) + '&travelmode=driving';
 const EST = { pendiente: 'Pendiente', hecho: 'Hecho', no_realizado: 'No realizado' };
-const SELECT_ASIG = `id, fecha, hora, orden, tipo, estado, notas,
-  parte:partes!asignaciones_parte_id_fkey(id, numero_servicio, asegurado, telefono, telefono2, telefono_perjudicado, telefono_perjudicado2, sigma_telefonos, onred_ficha, onred_bitacora, direccion, poblacion, codigo_postal, gremio, descripcion, urgente, estado, notas_oficina, aseguradora, poliza)`;
+const SELECT_ASIG = `id, fecha, hora, orden, tipo, estado, notas, firma, firma_en,
+  parte:partes!asignaciones_parte_id_fkey(id, numero_servicio, asegurado, telefono, telefono2, telefono_perjudicado, telefono_perjudicado2, sigma_telefonos, onred_ficha, onred_bitacora, direccion, poblacion, codigo_postal, gremio, descripcion, urgente, estado, notas_oficina, aseguradora, poliza, compania_id)`;
+// SIGMA es la compañía 1. El operario no VE la compañía (no se muestra), pero sí la usamos para obligar la firma del cliente.
+const CIA_SIGMA = 1;
+function esSigma(p) { return p && Number(p.compania_id) === CIA_SIGMA; }
 const esIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const esAndroid = /Android/i.test(navigator.userAgent);
 const instalada = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true || document.referrer.startsWith('android-app://');
@@ -486,6 +495,10 @@ async function pintarParte() {
   const p = a.parte;
   const tels = telsLlamar(p);
   const dir = dirCompleta(p);
+  // Firma del cliente: obligatoria en SIGMA antes de hacer el informe (v3.0)
+  const sigma = esSigma(p);
+  let firmaLoc = null; if (sigma) { try { firmaLoc = await KDB.leer('firma', a.id); } catch {} }
+  const firmado = !sigma || !!a.firma || !!firmaLoc;
   $('#raiz').innerHTML = `
     <div class="cab"><div class="lado"><button onclick="volver()">‹ Volver</button></div>
       <div class="centro"><div class="t">${esc(p.numero_servicio)}</div><div class="s">${esc(p.gremio || '')}</div></div>
@@ -501,8 +514,17 @@ async function pintarParte() {
       ${p.descripcion ? `<div class="seccion"><h4>Descripción del trabajo</h4><div class="pre">${esc(p.descripcion)}</div></div>` : ''}
       ${a.notas || p.notas_oficina ? `<div class="seccion"><h4>Notas de la oficina</h4>${a.notas ? `<div class="pre">${esc(a.notas)}</div>` : ''}${p.notas_oficina ? `<div class="pre" style="${a.notas ? 'margin-top:8px' : ''}">${esc(p.notas_oficina)}</div>` : ''}</div>` : ''}
       <div id="fotos-oficina"></div>
+      ${sigma ? `<div class="seccion" id="sec-firma"><h4>Firma del cliente</h4>
+        ${firmado
+          ? `<div class="f-ok">✅&nbsp; Firma recogida</div>
+             <button class="boton sec" style="margin-top:10px" onclick="abrirFirma()">Rehacer firma</button>`
+          : `<div class="f-aviso">Obligatoria en SIGMA. Recoge la firma del cliente antes de hacer el informe.</div>
+             <button class="boton acento" style="margin-top:10px" onclick="abrirFirma()">✍️&nbsp; Recoger firma del cliente</button>`}
+      </div>` : ''}
       <div class="pila" style="margin-top:4px">
-        <button class="boton acento" onclick="ir('informe')">📝&nbsp; <span id="txt-inf">Hacer informe y fotos</span></button>
+        ${firmado
+          ? `<button class="boton acento" onclick="ir('informe')">📝&nbsp; <span id="txt-inf">Hacer informe y fotos</span></button>`
+          : `<button class="boton" disabled style="opacity:.5;border-color:var(--borde);background:var(--borde);color:var(--suave)">🔒&nbsp; Hacer informe y fotos</button>`}
         ${a.estado === 'pendiente' ? `<button class="boton peligro" onclick="noRealizado()">No se pudo realizar</button>` : ''}
       </div>
       <div id="mis-informes" style="margin-top:20px"></div>
@@ -520,7 +542,7 @@ async function pintarParte() {
   const infs = [...pendientes.map((x) => ({ id: x.id, texto: x.texto, trabajo_terminado: x.terminado, necesita_repaso: !x.terminado, importe_gastos: x.importe, creado_en: x.creado, fotos: [{ count: x.fotos.length }], pendiente: true })),
     ...(r2.data || []).filter((i) => !pendientes.some((x) => x.id === i.id))];
   if (infs.length) {
-    $('#txt-inf').textContent = 'Añadir otro informe';
+    if ($('#txt-inf')) $('#txt-inf').textContent = 'Añadir otro informe';
     $('#mis-informes').innerHTML = `<div class="seccion"><h4>Mis informes de este parte (${infs.length})</h4>${infs.map((i) => `
       <div class="informe-prev"><div class="suave">${i.pendiente ? '<b style="color:#9A4E0B">⏳ Sin subir todavía · </b>' : ''}${fHora(i.creado_en)} · ${i.fotos?.[0]?.count ?? 0} foto(s)${i.trabajo_terminado ? ' · Terminado' : ''}${i.necesita_repaso ? ' · Necesita repaso' : ''}${i.importe_gastos ? ' · Factura ' + Number(i.importe_gastos).toFixed(2).replace('.', ',') + ' €' : ''}</div>
       <div class="pre">${esc(i.texto)}</div></div>`).join('')}</div>`;
@@ -549,6 +571,93 @@ async function cambiarEstado(nuevo) {
 }
 async function noRealizado() {
   if (await preguntar('No se pudo realizar', 'La visita quedará marcada como NO realizada y la oficina lo verá. Si quieres explicar el motivo, haz también un informe.', 'Marcar como no realizada', true)) cambiarEstado('no_realizado');
+}
+
+// ---------- Firma del cliente (v3.0) ----------
+// SIGMA obliga la firma del cliente. Se recoge en la pantalla del servicio, ANTES del informe.
+// Se guarda vectorial (trazos normalizados 0-1) en el móvil y se vuelca en asignaciones.firma;
+// si no hay cobertura queda guardada y se sube sola (como los informes).
+function abrirFirma() {
+  $('#hoja').innerHTML = `<div class="velo"><div class="hoja ancho">
+    <h3>Firma del cliente</h3>
+    <canvas id="f-lienzo" class="f-lienzo"></canvas>
+    <div class="f-pie"><span>El cliente firma con el dedo dentro del recuadro</span>
+      <button id="f-borrar" style="background:none;border:0;color:var(--marca);font-weight:600;padding:4px 2px">Borrar</button></div>
+    <div class="pila" style="margin-top:12px">
+      <button class="boton acento" id="f-guardar">Guardar firma</button>
+      <button class="boton sec" id="f-cerrar">Cancelar</button>
+    </div></div></div>`;
+  const cv = $('#f-lienzo'), ctx = cv.getContext('2d');
+  const dpr = Math.max(1, window.devicePixelRatio || 1);
+  let W = 0, H = 0;
+  const trazos = []; let actual = null;
+  function redibujar() {
+    ctx.clearRect(0, 0, W, H);
+    trazos.forEach((t) => {
+      if (!t.length) return;
+      if (t.length === 1) { ctx.beginPath(); ctx.arc(t[0][0] * W, t[0][1] * H, 1.3, 0, 7); ctx.fillStyle = '#14253a'; ctx.fill(); return; }
+      ctx.beginPath(); ctx.moveTo(t[0][0] * W, t[0][1] * H);
+      for (let i = 1; i < t.length; i++) ctx.lineTo(t[i][0] * W, t[i][1] * H);
+      ctx.stroke();
+    });
+  }
+  function ajustar() {
+    const r = cv.getBoundingClientRect(); W = r.width; H = r.height;
+    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.lineWidth = 2.2; ctx.lineJoin = 'round'; ctx.lineCap = 'round'; ctx.strokeStyle = '#14253a';
+    redibujar();
+  }
+  const punto = (e) => {
+    const r = cv.getBoundingClientRect();
+    const x = ((e.clientX ?? (e.touches && e.touches[0].clientX)) - r.left) / r.width;
+    const y = ((e.clientY ?? (e.touches && e.touches[0].clientY)) - r.top) / r.height;
+    return [Math.min(1, Math.max(0, x)), Math.min(1, Math.max(0, y))];
+  };
+  const abajo = (e) => { e.preventDefault(); actual = [punto(e)]; trazos.push(actual); redibujar(); };
+  const mueve = (e) => { if (!actual) return; e.preventDefault(); actual.push(punto(e)); redibujar(); };
+  const arriba = () => { actual = null; };
+  cv.addEventListener('pointerdown', abajo);
+  cv.addEventListener('pointermove', mueve);
+  window.addEventListener('pointerup', arriba);
+  cv.addEventListener('pointerleave', arriba);
+  setTimeout(ajustar, 0);
+  const cerrar = () => { window.removeEventListener('pointerup', arriba); $('#hoja').innerHTML = ''; };
+  $('#f-borrar').onclick = () => { trazos.length = 0; redibujar(); };
+  $('#f-cerrar').onclick = cerrar;
+  $('#f-guardar').onclick = () => {
+    const puntos = trazos.reduce((n, t) => n + t.length, 0);
+    if (trazos.length === 0 || puntos < 4) return aviso('Falta la firma del cliente');
+    const payload = { v: 1, ar: +(W / H).toFixed(3), trazos: trazos.map((t) => t.map((p) => [+p[0].toFixed(4), +p[1].toFixed(4)])) };
+    cerrar();
+    guardarFirma(payload);
+  };
+}
+async function guardarFirma(payload) {
+  const a = estado.asig; if (!a) return;
+  const rec = { asig: a.id, parte_id: a.parte.id, operario_id: yo.id, firma: payload, creado: new Date().toISOString(), subida: false };
+  try { await KDB.poner('firma', rec); }
+  catch (e) { return informar('No se pudo guardar la firma', mensaje(e)); }
+  estado.asig = { ...a, firma: payload, firma_en: rec.creado };
+  aviso('Firma guardada ✅');
+  if (estado.pantalla === 'parte') pintarParte();
+  subirFirma(a.id); // intenta subir ya; si no hay cobertura, se sube sola
+}
+async function subirFirma(asigId) {
+  let rec; try { rec = await KDB.leer('firma', asigId); } catch { return false; }
+  if (!rec) return true;
+  if (rec.subida) return true;
+  try {
+    const { error } = await sb.from('asignaciones').update({ firma: rec.firma, firma_en: rec.creado }).eq('id', asigId);
+    if (error) return false;
+  } catch { return false; }
+  rec.subida = true; try { await KDB.poner('firma', rec); } catch {}
+  return true;
+}
+async function subirFirmasPendientes() {
+  if (!yo || !sb) return;
+  let todas = []; try { todas = await KDB.todos('firma'); } catch { return; }
+  for (const r of todas) if (!r.subida) { try { await subirFirma(r.asig); } catch {} }
 }
 
 // ---------- Informe con fotos ----------
@@ -720,13 +829,13 @@ function nuevoId() {
 }
 // Almacén del móvil. Si el navegador no deja usar IndexedDB, funciona en memoria (como antes).
 const KDB = (() => {
-  const mem = { cola: new Map(), borrador: new Map() };
-  const claves = { cola: 'id', borrador: 'clave' };
+  const mem = { cola: new Map(), borrador: new Map(), firma: new Map() };
+  const claves = { cola: 'id', borrador: 'clave', firma: 'asig' };
   let abierta = null;
   const api = { persistente: !!window.indexedDB };
   const abrir = () => abierta || (abierta = new Promise((ok, mal) => {
     if (!window.indexedDB) return mal(new Error('sin IndexedDB'));
-    const r = indexedDB.open('kubel-operario', 1);
+    const r = indexedDB.open('kubel-operario', 2);
     r.onupgradeneeded = () => { const db = r.result; Object.entries(claves).forEach(([n, k]) => { if (!db.objectStoreNames.contains(n)) db.createObjectStore(n, { keyPath: k }); }); };
     r.onsuccess = () => ok(r.result);
     r.onerror = () => mal(r.error);
@@ -838,6 +947,7 @@ async function procesarCola() {
       }
       subidos++;
     }
+    await subirFirmasPendientes(); // firmas del cliente que quedaron sin subir (mismo motor que los informes)
     if (subidos) {
       aviso(subidos === 1 ? 'Informe pendiente subido ✅' : `${subidos} informes pendientes subidos ✅`, 3500);
       if (estado.pantalla === 'dia') cargarDia();
