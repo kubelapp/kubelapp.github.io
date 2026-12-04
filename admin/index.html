@@ -87,6 +87,14 @@
   header .menu{display:flex;gap:4px}
   header .menu a{color:#C8CBD0;text-decoration:none;padding:8px 12px;border-radius:8px;font-weight:600;font-size:14px}
   header .menu a.activo{background:rgba(255,255,255,.12);color:#fff}
+  header .menu .drop{position:relative}
+  header .menu .drop-t{background:none;border:0;color:#C8CBD0;font:inherit;font-weight:600;font-size:14px;padding:8px 12px;border-radius:8px;cursor:pointer;white-space:nowrap}
+  header .menu .drop.act .drop-t,header .menu .drop-t:hover{background:rgba(255,255,255,.12);color:#fff}
+  header .menu .drop-m{display:none;position:absolute;top:calc(100% + 4px);left:0;background:var(--marca);border:1px solid rgba(255,255,255,.18);border-radius:10px;padding:4px;min-width:160px;box-shadow:0 10px 28px rgba(0,0,0,.35);z-index:10}
+  header .menu .drop.abierto .drop-m{display:block}
+  header .menu .drop-m a{display:block}
+  header .menu .drop-m a:hover{background:rgba(255,255,255,.12);color:#fff}
+  @media(min-width:761px){ header .menu .drop:hover .drop-m{display:block} }
   main.ancha{max-width:1500px}
   .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px}
   .kpi{background:#fff;border:1px solid var(--borde);border-radius:12px;padding:10px 14px}
@@ -243,8 +251,14 @@
     <div class="logo">KUBEL<small>ADMINISTRADOR</small></div>
     <nav class="menu">
       <a href="#usuarios" data-p="usuarios">Usuarios</a>
-      <a href="#facturacion" data-p="facturacion">Facturación</a>
-      <a href="#gastos" data-p="gastos">Gastos</a>
+      <div class="drop">
+        <button type="button" class="drop-t" onclick="toggleDrop(event)">Contabilidad ▾</button>
+        <div class="drop-m">
+          <a href="#facturacion" data-p="facturacion">Ingresos</a>
+          <a href="#gastos" data-p="gastos">Gastos</a>
+        </div>
+      </div>
+      <a href="#balance" data-p="balance">Facturación</a>
       <a href="#estadisticas" data-p="estadisticas">Estadísticas</a>
       <a href="#kilometraje" data-p="kilometraje">Kilometraje</a>
       <a href="#eventos" data-p="eventos">Eventos SIGMA</a>
@@ -276,7 +290,7 @@
 
   <main id="p-facturacion" class="pagina ancha oculto">
     <div class="barra">
-      <h2>Facturación</h2>
+      <h2>Ingresos</h2>
       <span class="esp"></span>
       <button class="sec" onclick="$('#f-factura').click()">📄 Subir factura SIGMA / TASHO</button>
       <input type="file" id="f-factura" accept="application/pdf,.pdf" style="display:none" onchange="subirFactura(this)">
@@ -319,6 +333,16 @@
     <div id="g-kpis" class="kpis"></div>
     <div id="g-lista"><p class="suave">Cargando…</p></div>
     <section class="bloque" style="margin-top:18px"><h3 id="g-res-tit">Resumen del mes</h3><div id="g-resumen"></div></section>
+  </main>
+
+  <main id="p-balance" class="pagina ancha oculto">
+    <div class="barra">
+      <h2>Facturación</h2>
+      <span class="esp"></span>
+      <select id="bf-mes" onchange="pintarBalance()" title="Mes"></select>
+    </div>
+    <div id="bal-cont"><p class="suave">Cargando…</p></div>
+    <p class="nota-est">Cuentas del mes: coteja los <b>ingresos</b> (líneas de Ingresos con importe, sin IVA) con los <b>gastos</b> confirmados del mes. El «Previsto» y el tipo de cada categoría se ponen en Gastos → ⚙ Categorías. IVA a pagar: estimación con el 21 % de lo facturado; el dato oficial es el de la gestoría.</p>
   </main>
 
   <main id="p-estadisticas" class="pagina ancha oculto">
@@ -450,17 +474,21 @@ async function alCambiarSesion(s) {
   irA();
 }
 // ---------- Páginas (Usuarios · Facturación) ----------
-const PAGINAS = ['usuarios', 'facturacion', 'gastos', 'estadisticas', 'kilometraje', 'eventos'];
+const PAGINAS = ['usuarios', 'facturacion', 'gastos', 'balance', 'estadisticas', 'kilometraje', 'eventos'];
 function irA() {
   const p = PAGINAS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'usuarios';
   PAGINAS.forEach((x) => $('#p-' + x).classList.toggle('oculto', x !== p));
   document.querySelectorAll('header .menu a').forEach((a) => a.classList.toggle('activo', a.dataset.p === p));
+  document.querySelectorAll('.drop').forEach((d) => { d.classList.remove('abierto'); d.classList.toggle('act', p === 'facturacion' || p === 'gastos'); });
   if (p === 'facturacion') cargarFac();
   if (p === 'estadisticas') cargarEst(true);
   if (p === 'kilometraje') cargarKm(true);
   if (p === 'gastos') cargarGastos(true);
+  if (p === 'balance') cargarBalance();
   if (p === 'eventos') cargarEv(true);
 }
+function toggleDrop(e) { e.stopPropagation(); e.currentTarget.closest('.drop').classList.toggle('abierto'); }
+document.addEventListener('click', (e) => { if (!e.target.closest('.drop')) document.querySelectorAll('.drop.abierto').forEach((d) => d.classList.remove('abierto')); });
 window.addEventListener('hashchange', () => { if (yoId) irA(); });
 async function llamar(cuerpo) {
   const { data, error } = await sb.functions.invoke('usuarios', { body: cuerpo });
@@ -630,6 +658,7 @@ async function cargarFac(forzar) {
       else { const i = filas.findIndex((x) => x.id === ev.new.id); if (i >= 0) filas[i] = ev.new; else filas.unshift(ev.new); }
       if (!document.activeElement?.closest?.('#fac-lista')) pintarFac();
       if (paginaEst()) pintarEst();
+      if (paginaBal()) pintarBalance();
     }).subscribe();
   }
 }
@@ -1821,6 +1850,7 @@ async function cargarGastos(forzar) {
       if (ev.eventType === 'DELETE') gastos = gastos.filter((x) => x.id !== ev.old.id);
       else { const i = gastos.findIndex((x) => x.id === ev.new.id); if (i >= 0) gastos[i] = ev.new; else gastos.unshift(ev.new); }
       if (!$('#p-gastos').classList.contains('oculto') && !document.activeElement?.closest?.('#g-lista')) pintarGastos();
+      if (paginaBal()) pintarBalance();
     }).subscribe();
   }
 }
@@ -2071,6 +2101,55 @@ function pintarResumenGastos() {
       <tr class="tot"><td>Total</td><td class="num">${ok.length}</td>${mes ? `<td class="num">${tPrev ? eur(r2(tPrev)) : ''}</td>` : ''}<td class="num">${eur(r2(tG.base))}</td><td class="num">${eur(r2(tG.iva))}</td><td class="num">${eur(r2(tG.total))}</td>${mes ? `<td class="num">${tPrev ? eur(r2(tPrev - tG.base)) : ''}</td>` : ''}</tr>
     </tbody></table></div>` : '<p class="suave">Sin gastos confirmados en este periodo.</p>'}
     <p class="nota-est">Ingresos = líneas de Facturación del mes con importe (sin IVA). Los contados de particulares se añaden en Facturación → «+ Añadir línea». El «Previsto» se pone en ⚙ Categorías. IVA a pagar: estimación con el 21 % de lo facturado; el dato oficial es el de la gestoría.</p>`;
+}
+
+// ---------- Facturación: cuentas del mes (coteja ingresos y gastos) ----------
+const paginaBal = () => !$('#p-balance').classList.contains('oculto');
+async function cargarBalance() {
+  const pend = [];
+  if (!facCargada) pend.push(cargarFac());
+  if (!gCargado) pend.push(cargarGastos());
+  if (pend.length) { $('#bal-cont').innerHTML = '<p class="suave">Cargando…</p>'; await Promise.all(pend); }
+  pintarBalance();
+}
+function pintarBalance() {
+  if (!facCargada || !gCargado) return;
+  const sel = $('#bf-mes');
+  // Meses disponibles: gastos confirmados + ingresos con importe, más el mes actual
+  const mm = new Map();
+  gastos.filter((x) => !gBorr(x)).forEach((x) => { const k = x.fecha.slice(0, 7); mm.set(k, (mm.get(k) || 0) + 1); });
+  filas.filter((x) => !sinTrabajo(x) && x.importe != null).forEach((x) => { const k = claveMes(x); if (k) mm.set(k, (mm.get(k) || 0) + 1); });
+  const hoyM = hoyISO().slice(0, 7); if (!mm.has(hoyM)) mm.set(hoyM, 0);
+  let mes = sel.value;
+  if (!sel.dataset.ini) { sel.dataset.ini = 1; mes = hoyM; }
+  rellenarSelect('#bf-mes', 'Todos los meses', [...mm].sort((a, b) => b[0].localeCompare(a[0])).map(([k, n]) => [k, nombreMes(k), n]), mes);
+
+  // Gastos del mes por categoría
+  const ok = gastos.filter((x) => !gBorr(x) && (!mes || x.fecha.slice(0, 7) === mes));
+  const porCat = new Map();
+  ok.forEach((x) => { const k = x.categoria || '—'; const r = porCat.get(k) || { base: 0, iva: 0, total: 0, n: 0 }; r.base += +x.base || 0; r.iva += +x.iva || 0; r.total += +x.total || 0; r.n++; porCat.set(k, r); });
+  gCats.filter((c) => c.previsto != null && !porCat.has(c.nombre)).forEach((c) => porCat.set(c.nombre, { base: 0, iva: 0, total: 0, n: 0 }));
+  const orden = (k) => gCats.find((c) => c.nombre === k)?.orden ?? 999;
+  const prev = (k) => mes ? gCats.find((c) => c.nombre === k)?.previsto : null;
+  const filasCat = [...porCat].sort((a, b) => orden(a[0]) - orden(b[0]) || a[0].localeCompare(b[0]));
+  const tG = { base: 0, iva: 0, total: 0 }; filasCat.forEach(([, r]) => { tG.base += r.base; tG.iva += r.iva; tG.total += r.total; });
+  const tPrev = filasCat.reduce((t, [k]) => t + (Number(prev(k)) || 0), 0);
+  // Ingresos del mes (líneas con importe, sin «sin trabajo aparente»)
+  const fac = filas.filter((x) => !sinTrabajo(x) && x.importe != null && (!mes || claveMes(x) === mes));
+  const ing = r2(fac.reduce((t, x) => t + Number(x.importe), 0)), ingLiq = r2(fac.filter((x) => x.liquidado).reduce((t, x) => t + Number(x.importe), 0));
+  const res = r2(ing - tG.base);
+  $('#bal-cont').innerHTML = `
+    <div class="kpis">
+      <div class="kpi"><b>${eur(ing)}</b><span>Ingresos sin IVA</span><small>${fac.length} línea${fac.length === 1 ? '' : 's'} · ${eur(ingLiq)} liquidado</small></div>
+      <div class="kpi"><b>${eur(r2(tG.base))}</b><span>Gastos sin IVA</span><small>${ok.length} factura${ok.length === 1 ? '' : 's'} confirmada${ok.length === 1 ? '' : 's'}</small></div>
+      <div class="kpi ${res < 0 ? 'aviso' : ''}"><b>${eur(res)}</b><span>Resultado sin IVA</span><small>ingresos − gastos</small></div>
+      <div class="kpi"><b>${eur(r2(ing * (IVA - 1) - tG.iva))}</b><span>IVA a pagar (aprox.)</span><small>repercutido ${eur(r2(ing * (IVA - 1)))} − soportado ${eur(r2(tG.iva))}</small></div>
+    </div>
+    ${filasCat.length ? `<div class="tabla-km g-res"><table><thead><tr><th>Categoría</th><th class="num">Facturas</th>${mes ? '<th class="num">Previsto</th>' : ''}<th class="num">Sin IVA</th><th class="num">IVA</th><th class="num">Con IVA</th>${mes ? '<th class="num">Diferencia</th>' : ''}</tr></thead><tbody>
+      ${filasCat.map(([k, r]) => { const p = prev(k); const dif = p != null ? r2(p - r.base) : null;
+        return `<tr><td>${esc(k)}</td><td class="num">${r.n}</td>${mes ? `<td class="num">${p != null ? eur(p) : ''}</td>` : ''}<td class="num">${eur(r2(r.base))}</td><td class="num">${eur(r2(r.iva))}</td><td class="num"><b>${eur(r2(r.total))}</b></td>${mes ? `<td class="num ${dif != null && dif < 0 ? 'mal' : ''}">${dif != null ? eur(dif) : ''}</td>` : ''}</tr>`; }).join('')}
+      <tr class="tot"><td>Total gastos</td><td class="num">${ok.length}</td>${mes ? `<td class="num">${tPrev ? eur(r2(tPrev)) : ''}</td>` : ''}<td class="num">${eur(r2(tG.base))}</td><td class="num">${eur(r2(tG.iva))}</td><td class="num">${eur(r2(tG.total))}</td>${mes ? `<td class="num">${tPrev ? eur(r2(tPrev - tG.base)) : ''}</td>` : ''}</tr>
+    </tbody></table></div>` : '<p class="suave">Sin gastos confirmados en este periodo.</p>'}`;
 }
 
 // ---------- Categorías ----------
