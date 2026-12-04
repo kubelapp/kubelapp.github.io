@@ -905,6 +905,16 @@ function leerFacturaSigma(lineas) {
   // La fianza ya va como línea («COBRO FIANZA»): no se repite desde el resumen
   const vistos = new Set();
   f.descuentos = f.descuentos.filter((d) => { const k = d.importe + '|' + (/fianza/i.test(d.concepto) ? 'fianza' : d.concepto); if (vistos.has(k)) return false; vistos.add(k); return true; });
+  // Eventos pagados: bloque de 3 renglones «S02181749 S02 Ajuste liquidación individual» / «Rep:29325548» / «23,93 AUTORIZADO…»
+  f.eventos = [];
+  for (let i = 0; i < lineas.length; i++) {
+    const l = lineas[i].replace(/\s+/g, ' ').trim();
+    const m = l.match(/^(S\d{6,8})\s+(S\d{2})\s+(.+)$/);
+    if (!m) continue;
+    const rep = (((lineas[i + 1] || '').match(/Rep:\s*(\d+)/)) || [])[1] || null;
+    const imp = aNum((((lineas[i + 2] || '').match(/(-?[\d.]*\d(?:,\d{1,2})?)/)) || [])[1]);
+    if (rep && imp != null) { f.eventos.push({ cod: m[1], tipoCod: m[2], concepto: m[3].trim(), rep, importe: imp }); i += 2; }
+  }
   return f;
 }
 // ---------- Liquidación de TASHO (PDF «LIQUIDACION OPERARIO»): lectura ----------
@@ -1020,7 +1030,7 @@ async function subirFactura(inp) {
   const file = inp.files?.[0]; inp.value = ''; if (!file) return;
   abrirModal('<h3>Leyendo la factura…</h3><p class="sub">Un momento.</p>');
   try {
-    await cargarFac();
+    await Promise.all([cargarFac(), cargarEv()]);
     const texto = await textoPDF(file);
     if (esLiquidacionTasho(texto)) {
       const f = leerLiquidacionTasho(texto);
@@ -1065,6 +1075,15 @@ function cotejar(f) {
   const tope = f.fecha || hoyISO();
   res.pendientes = sigma.filter((x) => !x.liquidado && !sinTrabajo(x) && !usadas.has(x.id) && (!x.fecha || x.fecha <= tope))
     .sort((a, b) => (a.fecha || '').localeCompare(b.fecha || ''));
+  // Eventos pagados: se cotejan por Rep (= servicio) contra la tabla de Eventos SIGMA
+  res.eventos = { cuadran: [], sinEvento: [] };
+  const usadosEv = new Set();
+  for (const ev of (f.eventos || [])) {
+    const cand = evFilas.filter((e) => (e.servicio || '') === ev.rep && !usadosEv.has(e.id));
+    const e = cand.find((x) => !x.cobrado_en) || cand[0] || null;
+    if (e) { usadosEv.add(e.id); res.eventos.cuadran.push({ ev, evento: e, yaCobrado: !!e.cobrado_en }); }
+    else res.eventos.sinEvento.push({ ev });
+  }
   return res;
 }
 function pintarCotejo() {
@@ -1112,6 +1131,16 @@ function pintarCotejo() {
     ${c.pendientes.length ? tabla(['Servicio', 'Fecha', 'Días', 'Operario', 'Importe', 'Nota'], c.pendientes.map((x) => `<tr>
       <td><b>${esc(x.servicio)}</b></td><td>${fechaCorta(x.fecha)}</td><td>${dias(x.fecha)}</td><td>${esc(x.operario || '')}</td>
       <td>${x.importe == null ? '<i>sin importe</i>' : eur(x.importe)}</td><td style="white-space:normal">${esc(x.comentario || x.importe_nota || '')}</td></tr>`).join('')) : '<p class="sub">Ninguno 🎉</p>'}
+
+    ${f.eventos && f.eventos.length ? `
+    <h4><span class="chip ok">${c.eventos.cuadran.filter((x) => !x.yaCobrado).length}</span> Eventos pagados que casan → se marcan COBRADO</h4>
+    ${c.eventos.cuadran.length ? tabla(['Rep', 'Concepto factura', 'Evento en KUBEL', 'Fecha', 'Importe', ''], c.eventos.cuadran.map((x) => `<tr>
+      <td><b>${esc(x.ev.rep)}</b></td><td style="white-space:normal">${esc(x.ev.concepto)}</td><td>${esc(x.evento.tipo)}${x.evento.cuenta ? ' · ' + esc(x.evento.cuenta) : ''}</td>
+      <td>${fechaCorta(x.evento.fecha_ref || x.evento.fecha_visita)}</td><td>${eur(x.ev.importe)}</td>
+      <td>${x.yaCobrado ? '<i>ya estaba cobrado</i>' : ''}</td></tr>`).join('')) : '<p class="sub">Ninguno.</p>'}
+    ${c.eventos.sinEvento.length ? `<h4><span class="chip av">${c.eventos.sinEvento.length}</span> Pagos de eventos sin evento en la tabla</h4>
+    <p class="sub">${c.eventos.sinEvento.map((x) => `${esc(x.ev.rep)} (${esc(x.ev.concepto)}, ${eur(x.ev.importe)})`).join(' · ')}</p>
+    <p class="sub">No hay un evento con ese Rep en Eventos SIGMA; puede ser un ajuste de la liquidación del servicio y no un evento. No se toca nada de estos.</p>` : ''}` : ''}
 
     <div id="m-error" class="error"></div>
     <div class="acciones"><button id="btn-aplicar" onclick="aplicarCotejo()">Aplicar y liquidar</button></div>
@@ -1161,17 +1190,21 @@ async function aplicarCotejo() {
         ops.push(sb.from('facturacion').update(d).eq('id', x.eleccion));
       }
     }
+    // Eventos pagados que casan → COBRADO (importe + nº de factura)
+    const evCobrar = (c.eventos?.cuadran || []).filter((x) => !x.yaCobrado);
+    for (const x of evCobrar) ops.push(sb.from('eventos_sigma').update({ cobrado_en: ahora, importe: x.ev.importe, factura_ref: num }).eq('id', x.evento.id));
     const rs = await Promise.all(ops);
     const err = rs.find((r) => r.error);
     if (err) throw err.error;
     const resumen = { cuadran: c.cuadran.length, distintos: c.distintos.filter((d) => d.ok).length, nuevos: c.nuevos.filter((x) => x.eleccion !== 'nada').length,
-      ya_liquidados: c.yaLiq.length, pendientes: c.pendientes.length, aplicada_en: ahora };
+      ya_liquidados: c.yaLiq.length, pendientes: c.pendientes.length, eventos_cobrados: evCobrar.length, aplicada_en: ahora };
     const { error: e2 } = await sb.from('facturas').upsert({ compania: quien, numero: num, fecha: f.fecha, base: f.base, total: f.total, a_transferir: f.a_transferir,
       lineas: f.lineas, descuentos: f.descuentos, resumen }, { onConflict: 'compania,numero' });
     if (e2) throw e2;
     cerrarModal();
-    aviso(`${quien === 'TASHO' ? 'Liquidación TASHO' : 'Factura'} ${num}: ${resumen.cuadran + resumen.distintos + resumen.nuevos} servicios liquidados`);
+    aviso(`${quien === 'TASHO' ? 'Liquidación TASHO' : 'Factura'} ${num}: ${resumen.cuadran + resumen.distintos + resumen.nuevos} servicios liquidados${resumen.eventos_cobrados ? ` · ${resumen.eventos_cobrados} evento${resumen.eventos_cobrados === 1 ? '' : 's'} cobrado${resumen.eventos_cobrados === 1 ? '' : 's'}` : ''}`);
     await cargarFac(true);
+    if (resumen.eventos_cobrados) await cargarEv(true);
   } catch (e) { $('#m-error').textContent = 'Error: ' + mensaje(e); $('#btn-aplicar').disabled = false; }
 }
 function pintarFacturas() {
@@ -1666,13 +1699,14 @@ function pintarEv() {
     <div class="kpi"><b>${n((x) => x.cuenta === 'VLL')}</b><span>SIGMA Valladolid</span></div>
     <div class="kpi"><b>${n((x) => x.cuenta === 'PAL')}</b><span>SIGMA Palencia</span></div>
     <div class="kpi"><b>${n((x) => x.enviado_en)}</b><span>Enviados al delegado</span></div>
+    <div class="kpi"><b>${n((x) => x.cobrado_en)}</b><span>Cobrados</span><small>${eur(r2(ver.filter((x) => x.cobrado_en).reduce((t, x) => t + (Number(x.importe) || 0), 0)))}</small></div>
     ${sinF ? `<div class="kpi aviso"><b>${sinF}</b><span>Sin día de visita</span><small>escríbelo a mano antes de mandar</small></div>` : ''}`;
 
   $('#ev-lista').innerHTML = ver.length ? `<div class="tabla-km"><table><thead><tr>
       <th>Evento</th><th>Servicio</th><th>Cuenta</th><th>Día de visita</th><th>Dirección</th><th>Población</th><th>Operario</th><th>Referencia</th><th>Comentario</th><th>Enviado</th><th></th></tr></thead><tbody>
     ${ver.map((x) => `<tr data-k="${x.id}" class="${x.enviado_en ? 'env' : ''} ${!x.fecha_visita ? 'sinf' : ''}">
       <td><span class="chip ${x.tipo === 'URGENCIA' ? 'mal' : x.tipo === 'DESATASCO CAMIÓN CUBA' ? 'ok' : x.tipo === 'MATERIAL' ? 'gr' : 'av'}">${esc(x.tipo)}</span>${x.origen === 'manual' ? ' <span class="chip gr">a mano</span>' : ''}</td>
-      <td><b>${esc(x.servicio || '—')}</b></td>
+      <td><b>${esc(x.servicio || '—')}</b>${x.cobrado_en ? ` <span class="chip ok" title="Cobrado en factura ${esc(x.factura_ref || '')}">💶 ${eur(x.importe)}</span>` : ''}</td>
       <td>${esc(x.cuenta || '—')}</td>
       <td><input type="date" class="evf" value="${esc(x.fecha_visita || '')}" onchange="guardarEv('${x.id}', 'fecha_visita', this)" title="${x.fecha_manual ? 'Puesto a mano (la BD ya no lo cambia)' : 'Automático'}">${x.fecha_manual ? ' ✎' : ''}
         ${x.aviso && !x.fecha_manual ? `<br><span class="chip av">${esc(x.aviso)}</span>` : ''}</td>
@@ -2149,7 +2183,7 @@ function pintarBalance() {
   $('#bal-cont').innerHTML = `
     <div class="kpis">
       <div class="kpi"><b>${eur(ing)}</b><span>Ingresos sin IVA</span><small>${facLiq.length} línea${facLiq.length === 1 ? '' : 's'} liquidada${facLiq.length === 1 ? '' : 's'}</small></div>
-      ${pend ? `<div class="kpi aviso"><b>${eur(pend)}</b><span>Pendiente de liquidar</span><small>${nPend} línea${nPend === 1 ? '' : 's'} · no cuenta</small></div>` : ''}
+      <div class="kpi"><b>${eur(r2(ing * IVA))}</b><span>Ingresos con IVA</span><small>liquidado</small></div>
       <div class="kpi"><b>${eur(r2(tG.base))}</b><span>Gastos sin IVA</span><small>${ok.length} factura${ok.length === 1 ? '' : 's'} confirmada${ok.length === 1 ? '' : 's'}</small></div>
       <div class="kpi ${res < 0 ? 'aviso' : ''}"><b>${eur(res)}</b><span>Resultado sin IVA</span><small>liquidado − gastos</small></div>
       <div class="kpi"><b>${eur(r2(ing * (IVA - 1) - tG.iva))}</b><span>IVA a pagar (aprox.)</span><small>repercutido ${eur(r2(ing * (IVA - 1)))} − soportado ${eur(r2(tG.iva))}</small></div>
