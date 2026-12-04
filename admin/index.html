@@ -235,6 +235,7 @@
   .g-res td.num,.g-res th.num{text-align:right;font-variant-numeric:tabular-nums}
   .g-res tr.tot td{font-weight:700;background:#FAFAF8}
   .g-res td.mal{color:var(--peligro)}
+  .bal-h3{font-size:15px;font-weight:700;margin:22px 0 8px}
   .g-cats input{padding:4px 6px;font-size:13px} .g-cats input.n{width:80px;text-align:right}
   .g-cats td{padding:4px 6px}
   @media (max-width:760px){ .g-c.fecha,.g-c.cat,.g-c.fac{flex:1 1 45%;width:auto} .g-c.imp{flex:1 1 30%;width:auto} .g-c.pct{flex:1 1 20%;width:auto} .g-c.btn{flex:1 1 100%} .g-c.btn button{width:100%} }
@@ -254,11 +255,11 @@
       <div class="drop">
         <button type="button" class="drop-t" onclick="toggleDrop(event)">Contabilidad ▾</button>
         <div class="drop-m">
+          <a href="#balance" data-p="balance">Facturación</a>
           <a href="#facturacion" data-p="facturacion">Ingresos</a>
           <a href="#gastos" data-p="gastos">Gastos</a>
         </div>
       </div>
-      <a href="#balance" data-p="balance">Facturación</a>
       <a href="#estadisticas" data-p="estadisticas">Estadísticas</a>
       <a href="#kilometraje" data-p="kilometraje">Kilometraje</a>
       <a href="#eventos" data-p="eventos">Eventos SIGMA</a>
@@ -479,7 +480,7 @@ function irA() {
   const p = PAGINAS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'usuarios';
   PAGINAS.forEach((x) => $('#p-' + x).classList.toggle('oculto', x !== p));
   document.querySelectorAll('header .menu a').forEach((a) => a.classList.toggle('activo', a.dataset.p === p));
-  document.querySelectorAll('.drop').forEach((d) => { d.classList.remove('abierto'); d.classList.toggle('act', p === 'facturacion' || p === 'gastos'); });
+  document.querySelectorAll('.drop').forEach((d) => { d.classList.remove('abierto'); d.classList.toggle('act', p === 'balance' || p === 'facturacion' || p === 'gastos'); });
   if (p === 'facturacion') cargarFac();
   if (p === 'estadisticas') cargarEst(true);
   if (p === 'kilometraje') cargarKm(true);
@@ -2138,6 +2139,10 @@ function pintarBalance() {
   const fac = filas.filter((x) => !sinTrabajo(x) && x.importe != null && (!mes || claveMes(x) === mes));
   const ing = r2(fac.reduce((t, x) => t + Number(x.importe), 0)), ingLiq = r2(fac.filter((x) => x.liquidado).reduce((t, x) => t + Number(x.importe), 0));
   const res = r2(ing - tG.base);
+  // Ingresos por compañía (categorías de ingresos)
+  const porCia = new Map();
+  fac.forEach((x) => { const k = x.compania || '—'; const r = porCia.get(k) || { base: 0, liq: 0, n: 0 }; r.base += +x.importe || 0; if (x.liquidado) r.liq += +x.importe || 0; r.n++; porCia.set(k, r); });
+  const filasCia = [...porCia].sort((a, b) => b[1].base - a[1].base || a[0].localeCompare(b[0]));
   $('#bal-cont').innerHTML = `
     <div class="kpis">
       <div class="kpi"><b>${eur(ing)}</b><span>Ingresos sin IVA</span><small>${fac.length} línea${fac.length === 1 ? '' : 's'} · ${eur(ingLiq)} liquidado</small></div>
@@ -2145,6 +2150,12 @@ function pintarBalance() {
       <div class="kpi ${res < 0 ? 'aviso' : ''}"><b>${eur(res)}</b><span>Resultado sin IVA</span><small>ingresos − gastos</small></div>
       <div class="kpi"><b>${eur(r2(ing * (IVA - 1) - tG.iva))}</b><span>IVA a pagar (aprox.)</span><small>repercutido ${eur(r2(ing * (IVA - 1)))} − soportado ${eur(r2(tG.iva))}</small></div>
     </div>
+    <h3 class="bal-h3">Ingresos por compañía</h3>
+    ${filasCia.length ? `<div class="tabla-km g-res"><table><thead><tr><th>Compañía</th><th class="num">Líneas</th><th class="num">Sin IVA</th><th class="num">Con IVA</th><th class="num">Liquidado</th></tr></thead><tbody>
+      ${filasCia.map(([k, r]) => `<tr><td>${esc(k)}</td><td class="num">${r.n}</td><td class="num">${eur(r2(r.base))}</td><td class="num"><b>${eur(r2(r.base * IVA))}</b></td><td class="num">${eur(r2(r.liq))}</td></tr>`).join('')}
+      <tr class="tot"><td>Total ingresos</td><td class="num">${fac.length}</td><td class="num">${eur(ing)}</td><td class="num">${eur(r2(ing * IVA))}</td><td class="num">${eur(ingLiq)}</td></tr>
+    </tbody></table></div>` : '<p class="suave">Sin ingresos con importe en este periodo.</p>'}
+    <h3 class="bal-h3">Gastos por categoría</h3>
     ${filasCat.length ? `<div class="tabla-km g-res"><table><thead><tr><th>Categoría</th><th class="num">Facturas</th>${mes ? '<th class="num">Previsto</th>' : ''}<th class="num">Sin IVA</th><th class="num">IVA</th><th class="num">Con IVA</th>${mes ? '<th class="num">Diferencia</th>' : ''}</tr></thead><tbody>
       ${filasCat.map(([k, r]) => { const p = prev(k); const dif = p != null ? r2(p - r.base) : null;
         return `<tr><td>${esc(k)}</td><td class="num">${r.n}</td>${mes ? `<td class="num">${p != null ? eur(p) : ''}</td>` : ''}<td class="num">${eur(r2(r.base))}</td><td class="num">${eur(r2(r.iva))}</td><td class="num"><b>${eur(r2(r.total))}</b></td>${mes ? `<td class="num ${dif != null && dif < 0 ? 'mal' : ''}">${dif != null ? eur(dif) : ''}</td>` : ''}</tr>`; }).join('')}
