@@ -343,7 +343,7 @@
       <select id="bf-mes" onchange="pintarBalance()" title="Mes"></select>
     </div>
     <div id="bal-cont"><p class="suave">Cargando…</p></div>
-    <p class="nota-est">Cuentas del mes: coteja los <b>ingresos</b> (líneas de Ingresos con importe, sin IVA) con los <b>gastos</b> confirmados del mes. El «Previsto» y el tipo de cada categoría se ponen en Gastos → ⚙ Categorías. IVA a pagar: estimación con el 21 % de lo facturado; el dato oficial es el de la gestoría.</p>
+    <p class="nota-est">Cuentas del mes: coteja los <b>ingresos liquidados</b> (los que respalda una factura; sin IVA) con los <b>gastos</b> confirmados del mes. Lo no liquidado sale como «Pendiente de liquidar» y <b>no cuenta</b> en el resultado ni en el IVA. El «Previsto» y el tipo de cada categoría se ponen en Gastos → ⚙ Categorías. IVA a pagar: estimación con el 21 % de lo liquidado; el dato oficial es el de la gestoría.</p>
   </main>
 
   <main id="p-estadisticas" class="pagina ancha oculto">
@@ -2137,23 +2137,27 @@ function pintarBalance() {
   const tPrev = filasCat.reduce((t, [k]) => t + (Number(prev(k)) || 0), 0);
   // Ingresos del mes (líneas con importe, sin «sin trabajo aparente»)
   const fac = filas.filter((x) => !sinTrabajo(x) && x.importe != null && (!mes || claveMes(x) === mes));
-  const ing = r2(fac.reduce((t, x) => t + Number(x.importe), 0)), ingLiq = r2(fac.filter((x) => x.liquidado).reduce((t, x) => t + Number(x.importe), 0));
+  const facLiq = fac.filter((x) => x.liquidado);
+  const nPend = fac.length - facLiq.length;
+  const ing = r2(facLiq.reduce((t, x) => t + Number(x.importe), 0));           // ingreso real = liquidado (lo respalda una factura)
+  const pend = r2(fac.reduce((t, x) => t + Number(x.importe), 0) - ing);        // pendiente de liquidar: no cuenta
   const res = r2(ing - tG.base);
-  // Ingresos por compañía (categorías de ingresos)
+  // Ingresos por compañía: solo lo liquidado cuenta; lo pendiente se muestra aparte
   const porCia = new Map();
-  fac.forEach((x) => { const k = x.compania || '—'; const r = porCia.get(k) || { base: 0, liq: 0, n: 0 }; r.base += +x.importe || 0; if (x.liquidado) r.liq += +x.importe || 0; r.n++; porCia.set(k, r); });
-  const filasCia = [...porCia].sort((a, b) => b[1].base - a[1].base || a[0].localeCompare(b[0]));
+  fac.forEach((x) => { const k = x.compania || '—'; const r = porCia.get(k) || { liq: 0, pend: 0, n: 0 }; if (x.liquidado) r.liq += +x.importe || 0; else r.pend += +x.importe || 0; r.n++; porCia.set(k, r); });
+  const filasCia = [...porCia].sort((a, b) => (b[1].liq + b[1].pend) - (a[1].liq + a[1].pend) || a[0].localeCompare(b[0]));
   $('#bal-cont').innerHTML = `
     <div class="kpis">
-      <div class="kpi"><b>${eur(ing)}</b><span>Ingresos sin IVA</span><small>${fac.length} línea${fac.length === 1 ? '' : 's'} · ${eur(ingLiq)} liquidado</small></div>
+      <div class="kpi"><b>${eur(ing)}</b><span>Ingresos sin IVA</span><small>${facLiq.length} línea${facLiq.length === 1 ? '' : 's'} liquidada${facLiq.length === 1 ? '' : 's'}</small></div>
+      ${pend ? `<div class="kpi aviso"><b>${eur(pend)}</b><span>Pendiente de liquidar</span><small>${nPend} línea${nPend === 1 ? '' : 's'} · no cuenta</small></div>` : ''}
       <div class="kpi"><b>${eur(r2(tG.base))}</b><span>Gastos sin IVA</span><small>${ok.length} factura${ok.length === 1 ? '' : 's'} confirmada${ok.length === 1 ? '' : 's'}</small></div>
-      <div class="kpi ${res < 0 ? 'aviso' : ''}"><b>${eur(res)}</b><span>Resultado sin IVA</span><small>ingresos − gastos</small></div>
+      <div class="kpi ${res < 0 ? 'aviso' : ''}"><b>${eur(res)}</b><span>Resultado sin IVA</span><small>liquidado − gastos</small></div>
       <div class="kpi"><b>${eur(r2(ing * (IVA - 1) - tG.iva))}</b><span>IVA a pagar (aprox.)</span><small>repercutido ${eur(r2(ing * (IVA - 1)))} − soportado ${eur(r2(tG.iva))}</small></div>
     </div>
     <h3 class="bal-h3">Ingresos por compañía</h3>
-    ${filasCia.length ? `<div class="tabla-km g-res"><table><thead><tr><th>Compañía</th><th class="num">Líneas</th><th class="num">Sin IVA</th><th class="num">Con IVA</th><th class="num">Liquidado</th></tr></thead><tbody>
-      ${filasCia.map(([k, r]) => `<tr><td>${esc(k)}</td><td class="num">${r.n}</td><td class="num">${eur(r2(r.base))}</td><td class="num"><b>${eur(r2(r.base * IVA))}</b></td><td class="num">${eur(r2(r.liq))}</td></tr>`).join('')}
-      <tr class="tot"><td>Total ingresos</td><td class="num">${fac.length}</td><td class="num">${eur(ing)}</td><td class="num">${eur(r2(ing * IVA))}</td><td class="num">${eur(ingLiq)}</td></tr>
+    ${filasCia.length ? `<div class="tabla-km g-res"><table><thead><tr><th>Compañía</th><th class="num">Líneas</th><th class="num">Liquidado sin IVA</th><th class="num">Con IVA</th><th class="num">Pendiente</th></tr></thead><tbody>
+      ${filasCia.map(([k, r]) => `<tr><td>${esc(k)}</td><td class="num">${r.n}</td><td class="num">${eur(r2(r.liq))}</td><td class="num"><b>${eur(r2(r.liq * IVA))}</b></td><td class="num ${r.pend ? 'mal' : ''}">${r.pend ? eur(r2(r.pend)) : ''}</td></tr>`).join('')}
+      <tr class="tot"><td>Total ingresos</td><td class="num">${fac.length}</td><td class="num">${eur(ing)}</td><td class="num">${eur(r2(ing * IVA))}</td><td class="num">${pend ? eur(pend) : ''}</td></tr>
     </tbody></table></div>` : '<p class="suave">Sin ingresos con importe en este periodo.</p>'}
     <h3 class="bal-h3">Gastos por categoría</h3>
     ${filasCat.length ? `<div class="tabla-km g-res"><table><thead><tr><th>Categoría</th><th class="num">Facturas</th>${mes ? '<th class="num">Previsto</th>' : ''}<th class="num">Sin IVA</th><th class="num">IVA</th><th class="num">Con IVA</th>${mes ? '<th class="num">Diferencia</th>' : ''}</tr></thead><tbody>
