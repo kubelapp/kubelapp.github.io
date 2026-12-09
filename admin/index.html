@@ -791,26 +791,30 @@ function modalLinea(id) {
     <div class="dos"><div><label>Provincia</label><select id="l-prov">${['', 'VALLADOLID', 'PALENCIA'].map((p) => `<option ${p === (x.provincia || '') ? 'selected' : ''}>${p}</option>`).join('')}</select></div>
       <div><label>Operario</label><input id="l-op" list="l-ops" value="${esc(x.operario || '')}"><datalist id="l-ops">${ops.map((o) => `<option value="${esc(o)}">`).join('')}</datalist></div></div>
     <div class="dos"><div><label>Compañía</label><input id="l-cia" list="l-cias" value="${esc(x.compania || '')}"><datalist id="l-cias">${cias.map((o) => `<option value="${esc(o)}">`).join('')}</datalist></div>
-      <div><label>Importe sin IVA</label><input id="l-imp" inputmode="decimal" value="${x.importe == null ? '' : String(x.importe).replace('.', ',')}"></div></div>
-    <div class="dos"><div><label>Gasto real</label><input id="l-gasto" inputmode="decimal" value="${x.gasto_real == null ? '' : String(x.gasto_real).replace('.', ',')}"></div>
-      <div><label>Factura</label><input id="l-fac" value="${esc(x.factura || '')}"></div></div>
+      <div><label>Gasto real</label><input id="l-gasto" inputmode="decimal" value="${x.gasto_real == null ? '' : String(x.gasto_real).replace('.', ',')}"></div></div>
+    <div class="dos"><div><label>Importe sin IVA</label><input id="l-base" inputmode="decimal" value="${x.importe == null ? '' : String(x.importe).replace('.', ',')}"></div>
+      <div><label>Con IVA (21 %)</label><input id="l-total" inputmode="decimal" value="${x.importe == null ? '' : numTxt(r2(Number(x.importe) * IVA))}"></div></div>
+    <input type="hidden" id="l-pct" value="21">
+    <label>Factura</label><input id="l-fac" value="${esc(x.factura || '')}">
     <label>Comentario</label><input id="l-com" value="${esc(x.comentario || '')}">
     <div class="check"><input type="checkbox" id="l-liq" ${x.liquidado ? 'checked' : ''}><span>LIQUIDADO</span></div>
     ${x.factura_importe != null ? `<p class="sub">Importe en la factura de compañía: <b>${eur(x.factura_importe)}</b></p>` : ''}
     <div id="m-error" class="error"></div>
     <div class="acciones">${id ? `<button class="sec" style="border-color:var(--peligro);color:var(--peligro);margin-right:auto" onclick="borrarLinea('${id}')">Borrar</button>` : ''}
       <button onclick="guardarLinea(${id ? `'${id}'` : ''})">${id ? 'Guardar' : 'Añadir'}</button></div>`);
+  enlazarIva('l');
 }
 async function guardarLinea(id) {
-  const imp = $('#l-imp').value.trim(), gasto = $('#l-gasto').value.trim();
+  const impo = leerImportes('l'); const gasto = $('#l-gasto').value.trim();
+  if (impo.error) return ($('#m-error').textContent = impo.error);
   const d = {
     fecha: $('#l-fecha').value || null, servicio: $('#l-serv').value.trim(), direccion: $('#l-dir').value.trim().toUpperCase() || null,
     provincia: $('#l-prov').value || null, operario: $('#l-op').value.trim().toUpperCase() || null, compania: $('#l-cia').value.trim().toUpperCase() || null,
-    importe: imp ? aNum(imp) : null, gasto_real: gasto ? aNum(gasto) : null, factura: $('#l-fac').value.trim() || null,
+    importe: impo.base, gasto_real: gasto ? aNum(gasto) : null, factura: $('#l-fac').value.trim() || null,
     comentario: $('#l-com').value.trim() || null, liquidado: $('#l-liq').checked,
   };
   if (!d.servicio) return ($('#m-error').textContent = 'Falta el nº de servicio.');
-  if ((imp && d.importe == null) || (gasto && d.gasto_real == null)) return ($('#m-error').textContent = 'Importe no válido.');
+  if (gasto && d.gasto_real == null) return ($('#m-error').textContent = 'Importe no válido.');
   const x = id ? filas.find((f) => f.id === id) : null;
   if (!x || Number(x.importe) !== d.importe) d.importe_origen = d.importe == null ? null : 'manual';
   const q = id ? sb.from('facturacion').update(d).eq('id', id) : sb.from('facturacion').insert({ ...d, origen: 'manual' });
