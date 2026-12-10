@@ -1044,17 +1044,36 @@ function bloqueTasho(p) {
     <div style="font-size:11px;color:var(--suave);margin-top:8px">${p.tasho_comprobado_en ? 'Leído de TASHO ' + hace(p.tasho_comprobado_en) : ''} · estos datos los actualiza el robot de TASHO (cada 15 min, 7–21 h) y no se editan aquí.</div>
   </div>`;
 }
-// Carga manual de un servicio SIGMA por su número (Inicio): el robot lee la ficha y lo vuelca; aparece por tiempo real
+// Carga manual de un servicio SIGMA por su número (Inicio): el robot lee la ficha en el portal y lo vuelca.
+// Esperamos a que aparezca en partes y abrimos su ficha (sirva de abierto o cerrado); si no aparece, avisamos.
 async function cargarSigma(btn) {
   const inp = $('#cargar-num');
   const num = (inp?.value || '').replace(/\D/g, '');
   if (num.length < 3) return aviso('Escribe el número de servicio de SIGMA');
+  const cia = (cache.companias || []).find((c) => c.nombre === 'SIGMA');
+  const reset = () => { if (btn) { btn.disabled = false; btn.textContent = '⬇ Cargar de SIGMA'; } };
+  const buscar = async () => {
+    let q = sb.from('partes').select('id').eq('numero_servicio', num).limit(1);
+    if (cia) q = q.eq('compania_id', cia.id);
+    return (await q).data?.[0] || null;
+  };
   if (btn) { btn.disabled = true; btn.textContent = 'Cargando…'; }
+  const yaEstaba = await buscar();
   const { error } = await sb.rpc('cargar_servicio_sigma', { p_num: num });
-  if (error) { if (btn) { btn.disabled = false; btn.textContent = '⬇ Cargar de SIGMA'; } return fallo(error); }
+  if (error) { reset(); return fallo(error); }
   if (inp) inp.value = '';
-  aviso(`Buscando el servicio ${num} en SIGMA… si existe, aparece en la lista en unos segundos. Si no aparece, el número no es de SIGMA o no es nuestro.`);
-  setTimeout(() => { if (btn) { btn.disabled = false; btn.textContent = '⬇ Cargar de SIGMA'; } }, 15000);
+  aviso(`Buscando el servicio ${num} en SIGMA…`);
+  if (yaEstaba) { // ya estaba en KUBEL: el robot lo está refrescando; abrimos la ficha tras un momento
+    setTimeout(() => { reset(); aviso(`Servicio ${num} actualizado desde SIGMA.`); modalParte(yaEstaba.id); }, 6000);
+    return;
+  }
+  for (let i = 0; i < 13; i++) { // ~26 s: login en las dos cuentas + lectura de la ficha
+    await new Promise((r) => setTimeout(r, 2000));
+    const p = await buscar();
+    if (p) { reset(); aviso(`Servicio ${num} cargado desde SIGMA.`); return modalParte(p.id); }
+  }
+  reset();
+  aviso(`No apareció el servicio ${num}. Puede que el número no sea de SIGMA o no sea un servicio nuestro; revísalo.`);
 }
 async function comprobarTasho(parteId, btn) {
   if (btn) { btn.disabled = true; btn.textContent = 'Comprobando…'; }
