@@ -29,6 +29,9 @@
 // v31 (05/11/2026): la descripción cortada por la lista (sin «...», 29109162) se sustituye por la completa de la ficha; ?verficha=N&cuenta=VLL = lectura de la ficha.
 // v30 (05/11/2026): mensaje a tramitación sin motivo válido → «Consulta/comentario…» (motivo 1), el predeterminado (decisión del usuario).
 // ?vercontacto=N1,N2&cuenta=VLL → solo lectura: si el Repaso de esos servicios exige la fecha de contacto.
+// v35 (10/12/2026): CARGA MANUAL por número desde Inicio (oficina): ?cargar=N[&cuenta=VLL] lee la FICHA (no el listado),
+//   prueba VLL y luego PAL, y vuelca el servicio en partes (para los antiguos que ya no salen en curso). No trae fotos.
+//   Lo dispara public.cargar_servicio_sigma(nº) → privado.lanzar_sigma_cargar (fire-and-forget, como «Comprobar en TASHO»).
 // v34 (09/11/2026): días no laborables de la agenda SIGMA (5091 «fecha laborable» y huecos que faltan) → sigma_dias_no_laborables (SQL 38):
 //   KUBEL no deja planificar visitas SIGMA esos días. ?verrepaso=N / ?verpagina=x.php (&cuenta=) = diagnósticos de solo lectura.
 // v33 (09/11/2026): Confirmación completa con videoperitación (perito y motivo los elige la oficina en Pasos SIGMA).
@@ -1651,6 +1654,73 @@ async function leerSecreto() {
   return secreto;
 }
 
+// ---------------------------------------------------------------- CARGA MANUAL por número (oficina, Inicio)
+// La oficina escribe un nº de servicio; el robot lee la FICHA (no el listado) y vuelca el servicio en partes.
+// Prueba las cuentas (VLL, luego PAL) hasta dar con la que lo tiene. No trae fotos (Storage casi lleno).
+// Sirve para los servicios antiguos que ya no salen en "Servicios en curso" y por eso el robot no alcanza.
+async function cargarManual(admin: SupabaseClient, ciaId: number, numero: string, soloCuenta: string | null) {
+  numero = (numero || '').trim();
+  const cuentas = CUENTAS.filter((c) => !soloCuenta || c.id === soloCuenta);
+  let nota = 'no encontrado';
+  for (const c of cuentas) {
+    const usuario = Deno.env.get(`SIGMA_${c.id}_USUARIO`);
+    const clave = Deno.env.get(`SIGMA_${c.id}_CLAVE`);
+    if (!usuario || !clave) { nota = `faltan credenciales ${c.id}`; continue; }
+    const ses = new Sesion();
+    try { await entrar(ses, usuario, clave); } catch (err) { nota = `${c.id}: ${(err as Error).message}`; continue; }
+    let f: ReturnType<typeof leerFicha>;
+    try { f = leerFicha(await ses.pedir(`repasos1.php?reparacion=${encodeURIComponent(numero)}`)); }
+    catch (err) {
+      if (err instanceof NoPertenece) { nota = 'es de otra cuenta'; continue; } // lo tiene la otra cuenta: seguir probando
+      nota = `${c.id}: ${(err as Error).message}`; continue;
+    }
+    if (!f.numero) { nota = `${c.id}: la ficha no trae número`; continue; }
+
+    const ahora = new Date().toISOString();
+    const tels = f.telefonos.filter((t) => t.de === 'cliente').map((t) => t.numero);
+    const cerrado = !!f.otros.cierre;
+    const { data: existe } = await admin.from('partes')
+      .select('id, estado, asegurado, telefono, telefono2, direccion, codigo_postal, poblacion, descripcion, urgente')
+      .eq('compania_id', ciaId).eq('numero_servicio', numero).maybeSingle();
+
+    if (existe) { // ya estaba en KUBEL: solo refrescamos los datos de SIGMA (sin pisar lo que haya puesto la oficina)
+      const d: Record<string, unknown> = {
+        sigma_cuenta: c.id, sigma_en_curso: false, sigma_cambio_en: ahora, sigma_ficha_en: ahora,
+        sigma_poliza: f.poliza, sigma_telefonos: f.telefonos, sigma_bitacora: f.bitacora,
+        sigma_estado_texto: f.estadoTexto, sigma_ficha: { ...f.otros, carga_manual: ahora },
+      };
+      if (vacio(existe.asegurado) && f.cliente) d.asegurado = f.cliente;
+      if (vacio(existe.telefono) && tels[0]) d.telefono = tels[0];
+      if (vacio(existe.telefono2) && tels[1]) d.telefono2 = tels[1];
+      if ((vacio(existe.direccion) || existe.direccion === '(sin dirección)') && f.direccion) d.direccion = f.direccion;
+      if (vacio(existe.codigo_postal) && f.cp) d.codigo_postal = f.cp;
+      if (vacio(existe.poblacion) && f.poblacion) d.poblacion = f.poblacion;
+      if (f.descripcion && (vacio(existe.descripcion) || descripcionCortada(String(existe.descripcion), f.descripcion))) d.descripcion = f.descripcion;
+      if (f.urgente && !existe.urgente) d.urgente = true;
+      const { error } = await admin.from('partes').update(d).eq('id', existe.id);
+      if (error) throw new Error('Actualizar: ' + error.message);
+      return { ok: true, cuenta: c.id, numero, estado: existe.estado as string, creado: false, cerrado };
+    }
+
+    const estado = cerrado ? 'cerrado' : 'pendiente'; // con fecha de cierre en la ficha entra ya cerrado
+    const alta: Record<string, unknown> = {
+      compania_id: ciaId, numero_servicio: numero, origen: 'sigma',
+      asegurado: f.cliente || null, telefono: tels[0] || null, telefono2: tels[1] || null,
+      direccion: f.direccion || '(sin dirección)', codigo_postal: f.cp, poblacion: f.poblacion,
+      descripcion: f.descripcion || null, urgente: f.urgente, estado,
+      sigma_cuenta: c.id, sigma_en_curso: false, sigma_cambio_en: ahora, sigma_ficha_en: ahora,
+      sigma_poliza: f.poliza, sigma_telefonos: f.telefonos, sigma_bitacora: f.bitacora, sigma_estado_texto: f.estadoTexto,
+      sigma_ficha: cerrado
+        ? { ...f.otros, carga_manual: ahora, cierre_auto: ahora, estado_antes: 'pendiente' }
+        : { ...f.otros, carga_manual: ahora },
+    };
+    const { error } = await admin.from('partes').insert(alta);
+    if (error) throw new Error('Alta: ' + error.message);
+    return { ok: true, cuenta: c.id, numero, estado, creado: true, cerrado };
+  }
+  return { ok: false, numero, nota };
+}
+
 Deno.serve(async (req) => {
   const inicio = Date.now();
   const s = await leerSecreto();
@@ -1713,6 +1783,14 @@ Deno.serve(async (req) => {
     if (!ut) return new Response(JSON.stringify({ error: 'sin pase de Confirmación' }), { headers: { 'Content-Type': 'application/json' } });
     await cargarTextosFnol();
     return new Response(JSON.stringify({ servicio: verConfir, cuenta: c.id, ...(await estadoConfirmacion(ut, verConfir)) }), { headers: { 'Content-Type': 'application/json' } });
+  }
+  const cargar = url.searchParams.get('cargar');
+  if (cargar) { // carga manual de un servicio por su número (oficina): lee la ficha y lo vuelca en partes
+    try {
+      return new Response(JSON.stringify(await cargarManual(admin, cia!.id, cargar, solo)), { headers: { 'Content-Type': 'application/json' } });
+    } catch (err) {
+      return new Response(JSON.stringify({ ok: false, numero: cargar, nota: (err as Error).message }), { headers: { 'Content-Type': 'application/json' } });
+    }
   }
 
   for (const c of CUENTAS) {
