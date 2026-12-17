@@ -293,7 +293,7 @@
     <div class="barra">
       <h2>Ingresos</h2>
       <span class="esp"></span>
-      <button class="sec" onclick="$('#f-factura').click()">📄 Subir factura SIGMA / TASHO</button>
+      <button class="sec" onclick="$('#f-factura').click()">📄 Subir factura SIGMA / TASHO / ONRED</button>
       <input type="file" id="f-factura" accept="application/pdf,.pdf" style="display:none" onchange="subirFactura(this)">
       <button class="sec" onclick="descargarExcel()">⬇ Excel</button>
       <button onclick="modalLinea()">+ Añadir línea</button>
@@ -1028,6 +1028,38 @@ function distancia(a, b) {
   for (let i = 1; i <= m; i++) for (let j = 1; j <= n; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
   return d[m][n];
 }
+// ---------- Liquidación de ONRED (PDF «Liquidación de Fecha …»): lectura ----------
+// onRed liquida servicios BANCO: cada fila es un NrServicio con su ImpTerm (ingreso, sin IVA) y su canon (TotCanon, sin IVA).
+// Sin nº de factura: se usa «ONRED-LIQ-aaaa-mm-dd» (fecha de la liquidación). El canon total (con IVA) va a Gastos.
+function esLiquidacionOnred(lineas) {
+  return lineas.some((l) => /Liquidaci[oó]n de Fecha/i.test(l))
+      && lineas.some((l) => /NrServicio|TotCanon|Servicios BANCO/i.test(l));
+}
+function leerLiquidacionOnred(lineas) {
+  const todo = lineas.join('\n');
+  const fecha = (todo.match(/Liquidaci[oó]n de Fecha\s*(\d{4}-\d{2}-\d{2})/i) || [])[1] || null;
+  const f = {
+    compania: 'ONRED', numero: fecha ? 'ONRED-LIQ-' + fecha : null, fecha,
+    base: null, total: null, a_transferir: null, lineas: [], descuentos: [],
+    canonBase: null, canonTotal: null,
+  };
+  // NrServicio  Dirección  F.Asignación  F.Term  ImpTerm Anticipo ImpTotal Mejora C.Fact C.Gest TotCanon
+  const num = `(${IMPORTE_RE})`;
+  const reLinea = new RegExp(`^(\\d{6,9})\\s+(.*?)\\s+(\\d{4}-\\d{2}-\\d{2})\\s+(\\d{4}-\\d{2}-\\d{2})\\s+${num}\\s+${num}\\s+${num}\\s+${num}\\s+${num}\\s+${num}\\s+${num}\\s*$`);
+  for (const bruta of lineas) {
+    const l = bruta.replace(/\s+/g, ' ').trim();
+    const m = l.match(reLinea);
+    if (!m) continue;
+    f.lineas.push({ servicio: m[1], direccion: (m[2] || '').trim(), fechaUlt: m[4], importe: aNum(m[5]), canon: aNum(m[11]) });
+  }
+  f.base = r2(f.lineas.reduce((t, l) => t + (l.importe || 0), 0));
+  f.canonBase = r2(f.lineas.reduce((t, l) => t + (l.canon || 0), 0));
+  f.total = r2(f.base * 1.21);
+  f.canonTotal = r2(f.canonBase * 1.21);
+  f.a_transferir = r2((f.base - f.canonBase) * 1.21);   // neto al profesional (redondeo único, como el PDF)
+  if (f.canonTotal) f.descuentos.push({ concepto: 'Canon onRed (con IVA)', importe: f.canonTotal });
+  return f;
+}
 let cotejo = null;
 async function subirFactura(inp) {
   const file = inp.files?.[0]; inp.value = ''; if (!file) return;
@@ -1041,9 +1073,13 @@ async function subirFactura(inp) {
       const suma = r2(f.lineas.reduce((t, l) => t + l.importe, 0));
       if (f.base != null && Math.abs(suma - f.base) > 0.05) f.aviso = `Las partidas leídas suman ${eur(suma)} y la BASE de la liquidación es ${eur(f.base)}: revisa el PDF.`;
       cotejo = await cotejarTasho(f);
+    } else if (esLiquidacionOnred(texto)) {
+      const f = leerLiquidacionOnred(texto);
+      if (!f.fecha || !f.lineas.length) throw new Error('No se pudo leer la liquidación de ONRED (no se encontró la fecha o las filas de servicio).');
+      cotejo = cotejar(f);
     } else {
       const f = leerFacturaSigma(texto);
-      if (!f.numero || !f.lineas.length) throw new Error('No parece una factura de SIGMA ni una liquidación de TASHO (no se encontró el nº de factura o las líneas de servicios).');
+      if (!f.numero || !f.lineas.length) throw new Error('No parece una factura de SIGMA, ni una liquidación de TASHO o de ONRED (no se encontró el nº de factura o las líneas de servicios).');
       cotejo = cotejar(f);
     }
     pintarCotejo();
@@ -1051,7 +1087,8 @@ async function subirFactura(inp) {
 }
 function cotejar(f) {
   const usadas = new Set();
-  const sigma = filas.filter((x) => (x.compania || '').toUpperCase() === 'SIGMA');
+  const quien = (f.compania || 'SIGMA').toUpperCase();
+  const sigma = filas.filter((x) => (x.compania || '').toUpperCase() === quien);
   const res = { f, cuadran: [], distintos: [], yaLiq: [], nuevos: [], pendientes: [] };
   for (const l of f.lineas) {
     const mismas = sigma.filter((x) => x.servicio === l.servicio && !usadas.has(x.id));
@@ -1097,7 +1134,7 @@ function pintarCotejo() {
   const fila = (x) => `${esc(x.servicio)}`;
   const tabla = (cab, filasHtml) => `<div style="overflow-x:auto"><table><thead><tr>${cab.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${filasHtml}</tbody></table></div>`;
   abrirModal(`<div class="cot">
-    <h3>${quien === 'TASHO' ? `Liquidación TASHO${f.desde ? ' del ' + fechaCorta(f.desde) : ''} al ${fechaCorta(f.fecha)}` : `Factura ${esc(f.numero)} · ${f.fecha ? fechaCorta(f.fecha) : ''}`}</h3>
+    <h3>${quien === 'TASHO' ? `Liquidación TASHO${f.desde ? ' del ' + fechaCorta(f.desde) : ''} al ${fechaCorta(f.fecha)}` : quien === 'ONRED' ? `Liquidación onRed · ${f.fecha ? fechaCorta(f.fecha) : ''}` : `Factura ${esc(f.numero)} · ${f.fecha ? fechaCorta(f.fecha) : ''}`}</h3>
     ${f.aviso ? `<p class="error">${esc(f.aviso)}</p>` : ''}
     ${ya ? `<p class="nota">Esta factura ya se subió el ${fecha(ya.subida_en)}. Si la aplicas otra vez solo se tocan las líneas que sigan pendientes.</p>` : ''}
     <div class="resumen">
@@ -1196,22 +1233,34 @@ async function aplicarCotejo() {
     // Eventos pagados que casan → COBRADO (importe + nº de factura)
     const evCobrar = (c.eventos?.cuadran || []).filter((x) => !x.yaCobrado);
     for (const x of evCobrar) ops.push(sb.from('eventos_sigma').update({ cobrado_en: ahora, importe: x.ev.importe, factura_ref: num }).eq('id', x.evento.id));
+    // ONRED: el canon total de la liquidación va a Gastos (una línea por liquidación; no se duplica al re-subir)
+    let canonGasto = 0;
+    if (quien === 'ONRED' && f.canonBase) {
+      const { data: yaG } = await sb.from('gastos').select('id').eq('proveedor', 'ONRED').eq('factura', num).limit(1);
+      if (!yaG || !yaG.length) {
+        canonGasto = f.canonTotal;
+        ops.push(sb.from('gastos').insert({ fecha: f.fecha, proveedor: 'ONRED', categoria: 'Canon ONRED',
+          descripcion: `Canon liquidación onRed ${fechaCorta(f.fecha)} · ${f.lineas.length} servicio${f.lineas.length === 1 ? '' : 's'}`,
+          factura: num, base: f.canonBase, iva_pct: 21, iva: r2(f.canonTotal - f.canonBase), total: f.canonTotal,
+          estado: 'ok', pagado: true, origen: 'onred', editado_en: null }));
+      }
+    }
     const rs = await Promise.all(ops);
     const err = rs.find((r) => r.error);
     if (err) throw err.error;
     const resumen = { cuadran: c.cuadran.length, distintos: c.distintos.filter((d) => d.ok).length, nuevos: c.nuevos.filter((x) => x.eleccion !== 'nada').length,
-      ya_liquidados: c.yaLiq.length, pendientes: c.pendientes.length, eventos_cobrados: evCobrar.length, aplicada_en: ahora };
+      ya_liquidados: c.yaLiq.length, pendientes: c.pendientes.length, eventos_cobrados: evCobrar.length, canon: canonGasto || null, aplicada_en: ahora };
     const { error: e2 } = await sb.from('facturas').upsert({ compania: quien, numero: num, fecha: f.fecha, base: f.base, total: f.total, a_transferir: f.a_transferir,
       lineas: f.lineas, descuentos: f.descuentos, resumen }, { onConflict: 'compania,numero' });
     if (e2) throw e2;
     cerrarModal();
-    aviso(`${quien === 'TASHO' ? 'Liquidación TASHO' : 'Factura'} ${num}: ${resumen.cuadran + resumen.distintos + resumen.nuevos} servicios liquidados${resumen.eventos_cobrados ? ` · ${resumen.eventos_cobrados} evento${resumen.eventos_cobrados === 1 ? '' : 's'} liquidado${resumen.eventos_cobrados === 1 ? '' : 's'}` : ''}`);
+    aviso(`${quien === 'TASHO' ? 'Liquidación TASHO' : quien === 'ONRED' ? 'Liquidación onRed' : 'Factura'} ${num}: ${resumen.cuadran + resumen.distintos + resumen.nuevos} servicios liquidados${resumen.eventos_cobrados ? ` · ${resumen.eventos_cobrados} evento${resumen.eventos_cobrados === 1 ? '' : 's'} liquidado${resumen.eventos_cobrados === 1 ? '' : 's'}` : ''}${canonGasto ? ` · canon ${eur(canonGasto)} a Gastos` : ''}`);
     await cargarFac(true);
     if (resumen.eventos_cobrados) await cargarEv(true);
   } catch (e) { $('#m-error').textContent = 'Error: ' + mensaje(e); $('#btn-aplicar').disabled = false; }
 }
 function pintarFacturas() {
-  if (!facturas.length) { $('#fac-facturas').innerHTML = '<p class="suave">Aún no se ha subido ninguna. Usa «Subir factura» con el PDF que manda SIGMA o la liquidación de TASHO.</p>'; return; }
+  if (!facturas.length) { $('#fac-facturas').innerHTML = '<p class="suave">Aún no se ha subido ninguna. Usa «Subir factura» con el PDF que manda SIGMA o la liquidación de TASHO u ONRED.</p>'; return; }
   $('#fac-facturas').innerHTML = `<div class="tabla-fac" style="display:block"><table><thead><tr><th>Factura</th><th>Fecha</th><th class="num">Servicios</th><th class="num">Base</th><th class="num">Total</th><th class="num">A transferir</th><th>Cotejo</th></tr></thead><tbody>
     ${facturas.map((x) => `<tr><td><b>${esc(x.numero)}</b>${x.compania && x.compania !== 'SIGMA' ? ` <span class="chip gr">${esc(x.compania)}</span>` : ''}</td><td>${fechaCorta(x.fecha)}</td><td class="num">${(x.lineas || []).length}</td><td class="num">${eur(x.base)}</td><td class="num">${eur(x.total)}</td><td class="num">${eur(x.a_transferir)}</td>
       <td>${x.resumen ? `<span class="chip ok">${x.resumen.cuadran} cuadran</span> ${x.resumen.distintos ? `<span class="chip mal">${x.resumen.distintos} distintos</span>` : ''} ${x.resumen.nuevos ? `<span class="chip av">${x.resumen.nuevos} no apuntados</span>` : ''}` : ''}
