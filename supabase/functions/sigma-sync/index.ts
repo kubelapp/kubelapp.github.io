@@ -46,6 +46,7 @@ const BASE = 'https://web.multiasistencia.com/w3multi/';
 const CUENTAS = [
   { id: 'VLL', nombre: 'Valladolid' },
   { id: 'PAL', nombre: 'Palencia' },
+  { id: 'BUR', nombre: 'Burgos' },
 ];
 const MAX_FICHAS = 50;       // fichas por cuenta y pasada (el resto, en la siguiente)
 const REFRESCO_FICHA_H = 20;  // horas: repaso diario de la bitácora

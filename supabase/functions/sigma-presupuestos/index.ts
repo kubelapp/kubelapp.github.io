@@ -26,6 +26,7 @@ const API = 'https://mawmods.plataforma-smart.com/me';
 const CUENTAS = [
   { id: 'VLL', nombre: 'Valladolid' },
   { id: 'PAL', nombre: 'Palencia' },
+  { id: 'BUR', nombre: 'Burgos' },
 ];
 const GREMIOS_PTTO = ['11A', '77A', '30A', '10A', '76A', '01A', '75A', '22A'];
 const TOPE_MS = 115_000; // a partir de aquí no se empiezan servicios nuevos

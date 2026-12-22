@@ -24,7 +24,7 @@ import postgres from 'npm:postgres@3.4.4';
 
 const BASE = 'https://web.multiasistencia.com/w3multi/';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0 Safari/537.36';
-const CUENTAS: Record<string, string> = { VLL: 'Valladolid', PAL: 'Palencia' };
+const CUENTAS: Record<string, string> = { VLL: 'Valladolid', PAL: 'Palencia', BUR: 'Burgos' };
 const MAX_BYTES = 6291456; // límite del portal (6 MB)
 const TOPE_MS = 95000;     // no empezar una foto nueva pasado este tiempo
 const MOMENTO: Record<string, { cod: string; texto: string }> = {

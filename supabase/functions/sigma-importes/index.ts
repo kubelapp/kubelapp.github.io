@@ -106,7 +106,7 @@ async function revisarAbiertos(sql: any, resumen: Record<string, unknown>[]) {
      order by random()`; // orden al azar: si no da tiempo a todos, en las siguientes pasadas les toca a los demás
   const inicio = Date.now();
   // Las dos cuentas a la vez (cada una con su sesión), para que a Palencia también le dé tiempo
-  await Promise.all(['VLL', 'PAL'].map(async (cuenta) => {
+  await Promise.all(['VLL', 'PAL', 'BUR'].map(async (cuenta) => {
     // deno-lint-ignore no-explicit-any
     const mias = lista.filter((x: any) => x.sigma_cuenta === cuenta);
     const r = { cuenta, servicios: mias.length, leidos: 0, aceptados: 0, cambios: 0, fallidos: 0, error: null as string | null };
@@ -170,7 +170,7 @@ Deno.serve(async (req) => {
          and p.sigma_cuenta is not null and p.estado = 'cerrado' and f.creado_en > now() - interval '30 days'
          and (f.importe_leido_en is null or f.importe_leido_en < now() - interval '6 hours')
        order by f.importe_leido_en nulls first limit 60`;
-    for (const cuenta of ['VLL', 'PAL']) {
+    for (const cuenta of ['VLL', 'PAL', 'BUR']) {
       const mias = filas.filter((f) => f.sigma_cuenta === cuenta);
       const r = { cuenta, servicios: mias.length, anotados: 0, notas: 0, fallidos: 0, error: null as string | null };
       resumen.push(r);
