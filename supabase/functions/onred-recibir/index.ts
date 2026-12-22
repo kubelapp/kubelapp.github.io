@@ -119,7 +119,10 @@ Deno.serve(async (req) => {
       await tx`insert into public.onred_servicios (numero, lista, columnas, visto_en, desaparecido_en)
                values (${f.numero}, ${f.lista}, ${tx.json(f.columnas)}, now(), null)
                on conflict (numero) do update set lista = excluded.lista, columnas = excluded.columnas,
-                 visto_en = now(), desaparecido_en = null`;
+                 visto_en = now(), desaparecido_en = null
+               where onred_servicios.lista is distinct from excluded.lista
+                  or onred_servicios.columnas is distinct from excluded.columnas
+                  or onred_servicios.desaparecido_en is not null`;
     }
     let desaparecidos = 0;
     const tocados: string[] = [...filas.keys(), ...fichas.keys()];
@@ -137,7 +140,8 @@ Deno.serve(async (req) => {
         nFichas++;
         await tx`insert into public.onred_servicios (numero, ficha, ficha_en, ficha_error)
                  values (${numero}, ${tx.json(f.ficha as Record<string, unknown>)}, now(), null)
-                 on conflict (numero) do update set ficha = excluded.ficha, ficha_en = now(), ficha_error = null`;
+                 on conflict (numero) do update set ficha = excluded.ficha, ficha_en = now(), ficha_error = null
+                 where onred_servicios.ficha is distinct from excluded.ficha or onred_servicios.ficha_error is not null`;
       } else {
         // También si aún no existe (p. ej. servicio dado de alta a mano que ONRED ya no enseña): así se ve el motivo
         await tx`insert into public.onred_servicios (numero, ficha_error) values (${numero}, ${f.error ?? null})
