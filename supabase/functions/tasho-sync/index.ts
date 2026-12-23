@@ -371,25 +371,37 @@ async function volcar(ses: Sesion, lect: Awaited<ReturnType<typeof leerTodo>>, i
       const filas = lect.trabajos.map((t) => ({ id_exp: t.idExp, expediente: t.expediente || null, prefijo: t.prefijo, empresa: t.empresa,
         fecha: iso(t.fecha), texto: t.texto, precio: t.precio, cantidad: t.cantidad, total: t.total, facturado: t.facturado }));
       const marca = new Date();
-      if (filas.length) {
-        await sql`
-          insert into public.tasho_trabajos (clave, id_exp, expediente, prefijo, empresa, fecha, texto, precio, cantidad, total, facturado, visto_en)
-          select md5(concat_ws('|', x.id_exp, x.expediente, x.fecha, x.texto, x.precio, x.cantidad, x.total,
-                       row_number() over (partition by x.id_exp, x.expediente, x.fecha, x.texto, x.precio, x.cantidad, x.total))),
-                 x.id_exp, x.expediente, x.prefijo, x.empresa, x.fecha, x.texto, x.precio, x.cantidad, x.total, x.facturado, ${marca}
-            from jsonb_to_recordset(${sql.json(filas)}::jsonb) as x(id_exp text, expediente text, prefijo text, empresa text, fecha date,
-                 texto text, precio numeric, cantidad numeric, total numeric, facturado boolean)
-          on conflict (clave) do update set facturado = excluded.facturado, empresa = coalesce(excluded.empresa, tasho_trabajos.empresa), visto_en = excluded.visto_en`;
-      }
-      // Lo que ya no sale en el periodo leído se borra, solo si la lectura cuadra con el TOTAL del portal
       const suma = (f: boolean) => Math.round(lect.trabajos.filter((t) => t.facturado === f).reduce((a, t) => a + (t.total ?? 0), 0) * 100) / 100;
       const cuadra = (['noFacturado', 'facturado'] as const).every((k) => lect.totalesPortal[k] != null && Math.abs(suma(k === 'facturado') - lect.totalesPortal[k]!) < 0.05);
       resumen.trabajos_total_portal = lect.totalesPortal;
       resumen.trabajos_total_leido = { noFacturado: suma(false), facturado: suma(true) };
-      if (cuadra) {
-        const r = await sql`delete from public.tasho_trabajos where fecha between ${fmtIso(lect.trabajosDesde)} and ${fmtIso(lect.trabajosHasta)} and visto_en < ${marca}`;
-        resumen.trabajos_retirados = r.count;
-      } else avisos.push('Trabajos realizados: lo leído no cuadra con el TOTAL del portal; no se retira ninguna línea');
+      // Perf: la clave (md5) se calcula UNA sola vez en una tabla temporal y se reutiliza para insertar y
+      // para retirar. Así ya NO hace falta marcar visto_en en todas las filas cada pasada (eso reescribía
+      // las ~530 filas enteras cada vez → el mayor generador de WAL). Ahora solo se escribe la fila que de
+      // verdad cambia (facturado/empresa; el resto forma parte de la clave) y se retira por conjunto
+      // (lo que no viene en esta pasada). Mismo resultado que antes, sin la reescritura masiva.
+      await sql.begin(async (tx) => {
+        await tx`create temp table _tt on commit drop as
+          select md5(concat_ws('|', x.id_exp, x.expediente, x.fecha, x.texto, x.precio, x.cantidad, x.total,
+                       row_number() over (partition by x.id_exp, x.expediente, x.fecha, x.texto, x.precio, x.cantidad, x.total))) as clave,
+                 x.id_exp, x.expediente, x.prefijo, x.empresa, x.fecha, x.texto, x.precio, x.cantidad, x.total, x.facturado
+            from jsonb_to_recordset(${sql.json(filas)}::jsonb) as x(id_exp text, expediente text, prefijo text, empresa text, fecha date,
+                 texto text, precio numeric, cantidad numeric, total numeric, facturado boolean)`;
+        if (filas.length) {
+          await tx`insert into public.tasho_trabajos (clave, id_exp, expediente, prefijo, empresa, fecha, texto, precio, cantidad, total, facturado, visto_en)
+            select clave, id_exp, expediente, prefijo, empresa, fecha, texto, precio, cantidad, total, facturado, ${marca} from _tt
+            on conflict (clave) do update set facturado = excluded.facturado, empresa = coalesce(excluded.empresa, tasho_trabajos.empresa)
+            where tasho_trabajos.facturado is distinct from excluded.facturado
+               or tasho_trabajos.empresa is distinct from coalesce(excluded.empresa, tasho_trabajos.empresa)`;
+        }
+        // Lo que ya no sale en el periodo leído se borra, solo si la lectura cuadra con el TOTAL del portal
+        if (cuadra) {
+          const r = await tx`delete from public.tasho_trabajos t
+            where t.fecha between ${fmtIso(lect.trabajosDesde)} and ${fmtIso(lect.trabajosHasta)}
+              and not exists (select 1 from _tt e where e.clave = t.clave)`;
+          resumen.trabajos_retirados = r.count;
+        } else avisos.push('Trabajos realizados: lo leído no cuadra con el TOTAL del portal; no se retira ninguna línea');
+      });
       // Nº de Facturación que no son un expediente conocido (nº de parte, Id Exp., mal escritos): se buscan en TASHO
       const alias: string[] = [];
       for (const { numero } of await sql`select numero from privado.tasho_alias_pendientes(8)`) {
