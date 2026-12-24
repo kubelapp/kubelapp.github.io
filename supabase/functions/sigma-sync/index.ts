@@ -7,6 +7,8 @@
 // También manda a SIGMA lo que la oficina ha aprobado en "Envíos a SIGMA" (Repaso e Informar citas).
 // v37 (24/12/2026): además de los estados 6/16, se auto-descartan (sin error) los Repaso que SIGMA bloquea por
 //   «Estudio de presupuesto» y «Pendiente Calidad» (ver BLOQUEOS_ESTADO_REPASO).
+// v38 (24/12/2026): aplazado 3+ veces (código 1213) ya NO es error: el robot reconfirma reenviando el mismo review-update
+//   una vez (SIGMA lo acepta), como un Repaso más. Decisión del usuario; conlleva posible penalización de SIGMA.
 // Marca los servicios con el Repaso BLOQUEADO por "Documento de Iva pendiente de Validar" (partes.sigma_iva_pendiente):
 // lo comprueba en el portal (~20 servicios por cuenta y pasada) y al fallar un Repaso. La oficina no puede hacer Repaso
 // de esos servicios; en su lugar envía un mensaje a tramitación (envío tipo 'tramitacion' → pestaña Su Gestor/Tramitador).
@@ -741,7 +743,7 @@ async function guardarRepaso(s: Sesion, e: Envio, n: string, ini: any, api: (rut
     const marca = `(${dia}/${mes}/${a}${e.hora ? ' - ' + e.hora.slice(0, 5) : ''}`;
     return f.bitacora.some((b) => b.fecha && b.fecha >= inicio && b.texto.startsWith(nombreMotivo) && b.texto.includes(marca));
   };
-  let sms = false, mantenida = false, dudas = 0;
+  let sms = false, mantenida = false, dudas = 0, aplaz3 = false;
   let enviar: Record<string, unknown> = cmd;
   for (let paso = 0; paso < 8; paso++) {
     let res;
@@ -763,7 +765,15 @@ async function guardarRepaso(s: Sesion, e: Envio, n: string, ini: any, api: (rut
     const code = res?.metadata?.errorCodes?.[0]?.code;
     if (code === 'APLAZAMOK') {
       diasSigma.si.add(e.fecha!);
-      return resumen(`${mantenida ? ' (fecha/hora mantenida aunque la agenda no tenía hueco)' : ''}${sms ? ' (SMS al cliente confirmado)' : ''}${dudas ? ' (reintentado tras un fallo del portal)' : ''}`);
+      return resumen(`${mantenida ? ' (fecha/hora mantenida aunque la agenda no tenía hueco)' : ''}${sms ? ' (SMS al cliente confirmado)' : ''}${aplaz3 ? ' (aplazamiento 3+ veces reconfirmado)' : ''}${dudas ? ' (reintentado tras un fallo del portal)' : ''}`);
+    }
+    // v38 (24/12/2026): aplazado 3+ veces (código 1213). SIGMA lo AVISA (posible penalización) y lo acepta si se REENVÍA
+    // el mismo envío, sin ninguna bandera (comprobado a mano en 29345848: 1er POST → 1213; 2º POST idéntico → APLAZAMOK).
+    // Decisión del usuario (24/12/2026): hacerlo como un Repaso más, automático. Se reconfirma una sola vez.
+    if (code === '1213') {
+      if (aplaz3) throw new Error(CODIGOS_REPASO['1213']); // siguió avisando tras reconfirmar: dejarlo para hacerlo a mano
+      aplaz3 = true;
+      continue; // reenvía el MISMO cuerpo (enviar sin cambios): SIGMA acepta el 3er+ aplazamiento al reintentar
     }
     if (code === 'AVISO_SMS') { // aviso genérico de SMS al cliente: siempre "Sí"
       if (enviar.smsResponse) throw new Error('El portal repitió el aviso de SMS tras contestar "Sí"');
