@@ -17,6 +17,9 @@
 // v5 (30/10/2026): + gremios de fontanería 01A (privativos), 75A (comunidades) y 22A (pocero). Con más servicios, tope de
 // tiempo (deja de empezar servicios a los 115 s; la función se corta a los 150 s) y los ya leídos en orden aleatorio, para
 // que una pasada cortada no deje siempre fuera a los mismos (sigma_ptto_revisado_en solo cambia cuando cambia el presupuesto).
+// v7 (24/12/2026): lee el presupuesto de TODOS los gremios SIGMA en curso (ya no filtra por GREMIOS_PTTO), para que cada
+// servicio —electricidad 02A incluida— tenga su presupuesto en el paso 5 de la oficina. La vista «Presupuestos» del menú
+// sigue siendo solo de obra/fontanería (eso vive en la oficina, no aquí).
 // ?prueba=1 → lee el portal pero NO escribe y devuelve el resumen.  ?cuenta=VLL → solo esa cuenta.
 import { createClient, SupabaseClient } from 'npm:@supabase/supabase-js@2.45.4';
 import postgres from 'npm:postgres@3.4.4';
@@ -28,7 +31,9 @@ const CUENTAS = [
   { id: 'PAL', nombre: 'Palencia' },
   { id: 'BUR', nombre: 'Burgos' },
 ];
+// Histórico: gremios de obra/fontanería. Desde v7 ya NO se usa como filtro (se leen todos los gremios); se deja como referencia.
 const GREMIOS_PTTO = ['11A', '77A', '30A', '10A', '76A', '01A', '75A', '22A'];
+void GREMIOS_PTTO;
 const TOPE_MS = 115_000; // a partir de aquí no se empiezan servicios nuevos
 let INICIO = Date.now(); // se reinicia en cada llamada
 const PARALELO = 3; // servicios a la vez (sin agobiar al portal)
@@ -219,8 +224,11 @@ type Resumen = { cuenta: string; ok: boolean; servicios: number; leidos: number;
 const huellaLineas = (l: any) => (Array.isArray(l) ? l : []).map((x: PttoLinea) => [x.baremo, x.descripcion, x.unidades, x.estado, x.fecha ?? ''].join('|')).join('\n');
 
 async function revisarCuenta(admin: SupabaseClient, ciaId: number, cuenta: string, usuario: string, clave: string, prueba: boolean, r: Resumen) {
+  // v7 (24/12/2026): se lee el presupuesto de CADA servicio SIGMA en curso, sea cual sea el gremio (antes solo
+  // GREMIOS_PTTO: obra y fontanería). Así electricidad (02A) y el resto también muestran su presupuesto en Pasos·5.
+  // La pestaña Presupuesto es de solo lectura; si un gremio no tiene valoración queda 'sin_valorar'/'bloqueado'.
   const { data, error } = await admin.from('partes').select('id, numero_servicio, sigma_ptto_estado, sigma_ptto_motivo, sigma_ptto_fecha, sigma_ptto_lineas, sigma_ptto_total')
-    .eq('compania_id', ciaId).eq('sigma_cuenta', cuenta).eq('sigma_en_curso', true).in('sigma_gremio', GREMIOS_PTTO)
+    .eq('compania_id', ciaId).eq('sigma_cuenta', cuenta).eq('sigma_en_curso', true)
     .not('estado', 'in', '(cerrado,anulado)').order('sigma_ptto_revisado_en', { ascending: true, nullsFirst: true });
   if (error) throw error;
   // Primero los nunca leídos; el resto, al azar
