@@ -1,4 +1,7 @@
-// KUBEL — onred-recibir (v5, 14/11/2026). v5: la ficha trae «Personas Relacionadas» (lector v8) → ficha.personas; los teléfonos los vuelca privado.onred_volcar (SQL 55). v4: pide al lector la «Valoración» de los servicios OnRed con línea de
+// KUBEL — onred-recibir (v6, 24/12/2026). v6: ESCRIBIR citas en el portal (SQL 62). En la ronda 1 devuelve `citar` (las
+// citas 'pendiente' de onred_citas, máx. 10, y las marca 'enviando'); en la ronda 2 recoge `resultados_citas` { <id>: { ok, mensaje } | { error } }
+// y marca cada cita 'hecho' / 'error'; al establecer/cambiar bien actualiza, de forma optimista, partes.onred_cita (y onred_lista='citado' tras establecer).
+// v5: la ficha trae «Personas Relacionadas» (lector v8) → ficha.personas; los teléfonos los vuelca privado.onred_volcar (SQL 55). v4: pide al lector la «Valoración» de los servicios OnRed con línea de
 // Facturación sin liquidar (privado.onred_valorar, SQL 46), la lee (leerValoracion) y la vuelca en partes.onred_importe
 // (privado.onred_valoracion_volcar) → importe en Facturación. v3: guarda el error de una ficha aunque el servicio no esté aún en
 // onred_servicios y dice al lector qué versión debe tener (privado.ajustes 'onred_lector_commit'). v2: vuelca en Servicios (privado.onred_volcar, SQL 42), pide también las
@@ -51,6 +54,7 @@ type Cuerpo = {
   lector?: string; ronda?: number; lectura?: number; profesional?: string; segundos?: number; error?: string;
   listas?: Record<string, string>; fichas?: Record<string, string | { error: string }>;
   valoraciones?: Record<string, string | { error: string }>;
+  resultados_citas?: Record<string, { ok?: boolean; mensaje?: string; error?: string } | string>;
 };
 
 Deno.serve(async (req) => {
@@ -159,11 +163,36 @@ Deno.serve(async (req) => {
                  on conflict (numero) do update set valoracion_en = now(), valoracion_error = excluded.valoracion_error`;
       }
     }
+    // 2c) Resultados de las citas que el lector ha intentado escribir en el portal (SQL 62)
+    let citasHechas = 0, citasFallo = 0;
+    for (const [id, v] of Object.entries(c.resultados_citas ?? {})) {
+      if (!/^[0-9a-f-]{36}$/.test(id)) continue;
+      const ok = typeof v === 'object' && v !== null && v.ok === true;
+      const msg = (typeof v === 'object' && v !== null ? (ok ? v.mensaje : v.error) : String(v)) ?? null;
+      const [fila] = await tx`update public.onred_citas
+        set estado = ${ok ? 'hecho' : 'error'}, resultado = ${msg ? String(msg).slice(0, 500) : null}
+        where id = ${id}::uuid and estado = 'enviando'
+        returning parte_id, accion, fecha, desde, hasta`;
+      if (!fila) continue;
+      if (ok) {
+        citasHechas++;
+        // Optimista: la cita ya está en ONRED. Se refleja en la ficha hasta la próxima lectura de las listas.
+        const cita = `${String(fila.fecha).split('-').reverse().join('/')} ${String(fila.desde).padStart(2, '0')}:00 - ${String(fila.hasta).padStart(2, '0')}:00`;
+        if (fila.accion === 'establecer') {
+          await tx`update public.partes set onred_cita = ${cita}, onred_lista = 'citado', onred_en_curso = true
+                   where id = ${fila.parte_id} and estado not in ('cerrado', 'anulado')`;
+        } else {
+          await tx`update public.partes set onred_cita = ${cita}
+                   where id = ${fila.parte_id} and estado not in ('cerrado', 'anulado')`;
+        }
+      } else citasFallo++;
+    }
+
     if (ronda === 2) {
       // Suma las fichas a la lectura de la ronda 1
       if (c.lectura) await tx`update public.onred_lecturas set fichas = coalesce(fichas, 0) + ${nFichas},
                                 segundos = coalesce(${base.segundos}, segundos) where id = ${c.lectura}`;
-      return { fichas: nFichas, pedir: [] as string[], tocados };
+      return { fichas: nFichas, citasHechas, citasFallo, pedir: [] as string[], tocados };
     }
     // Fichas que quiere KUBEL: todas las de las listas y las de los que dejaron de salir hace < 3 días (cada 6 h)
     // y las de los servicios OnRed de KUBEL aún abiertos que no salen en las listas (alta a mano o desaparecidos),
@@ -179,12 +208,25 @@ Deno.serve(async (req) => {
                     and s.ficha_error is null   -- ONRED no enseña la ficha de los ya terminados: no insistir
                   order by 2 nulls first limit 40`).map((x) => x.numero as string);
     const [{ valorar }] = await tx`select privado.onred_valorar(12) as valorar`;
+    // Si una pasada murió dejando citas en 'enviando' sin reportar, se recuperan a 'pendiente' (las pasadas no se solapan).
+    await tx`update public.onred_citas set estado = 'pendiente'
+             where estado = 'enviando' and enviado_en < now() - interval '15 minutes'`;
+    // Citas que la oficina quiere escribir en ONRED (SQL 62): las 'pendiente', máx. 10; se marcan 'enviando'
+    // para que el lector las ejecute esta pasada y no se reenvíen en la siguiente.
+    const citar = (await tx`select id, numero_servicio as numero, accion, to_char(fecha, 'YYYY-MM-DD') as fecha,
+                                   desde, hasta, motivo, coalesce(comentario, '') as comentario
+                            from public.onred_citas where estado = 'pendiente' order by creado_en limit 10`)
+      .map((x) => ({ id: x.id, numero: x.numero, accion: x.accion, fecha: x.fecha, desde: x.desde, hasta: x.hasta, motivo: x.motivo, comentario: x.comentario }));
+    if (citar.length) {
+      await tx`update public.onred_citas set estado = 'enviando', enviado_en = now(), intentos = intentos + 1
+               where id in ${tx(citar.map((x) => x.id))}`;
+    }
     const [l] = await tx`insert into public.onred_lecturas (ok, profesional, lector, listas, fichas, nuevos, desaparecidos, segundos)
              values (true, ${base.profesional}, ${base.lector}, ${tx.json(cuenta)}, 0, ${nuevos}, ${desaparecidos}, ${base.segundos})
              returning id`;
     // Versión del lector que debe tener el servidor (commit del repo); el lector se actualiza solo si no coincide
     const [vc] = await tx`select valor from privado.ajustes where clave = 'onred_lector_commit'`;
-    return { lectura: l.id as number, nuevos, desaparecidos, pedir, valorar: valorar as string[], tocados, lector_commit: (vc?.valor as string) ?? null };
+    return { lectura: l.id as number, nuevos, desaparecidos, pedir, valorar: valorar as string[], citar, tocados, lector_commit: (vc?.valor as string) ?? null };
   });
 
   // 4) Volcar en Servicios y avisar a la oficina

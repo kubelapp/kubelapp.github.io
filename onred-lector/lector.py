@@ -22,7 +22,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = 'lector-8'  # v8: antes de la ficha pasa por la lista tras entrar y, si ONRED pide el login, apunta la url y las cookies (nombres) en el error; la ficha se manda con «Ver Personas Relacionadas» abierto (teléfonos del asegurado, perjudicados y administrador; solo lectura, si falla se manda la ficha normal). v7: entrar = sesión NUEVA (borra las cookies: tras abrir una Valoración, ONRED deja la sesión del servidor inservible para las fichas y volver a entrar con la misma no basta); tras las valoraciones no se guarda la sesión. v6: si ONRED cierra la sesión en una Valoración, entra de nuevo (hasta 3 veces) y sigue con las demás. v5: lee la «Valoración» de los servicios que pide KUBEL (importe para Facturación). v4: renueva la sesión como mucho una vez por pasada. v3: se actualiza solo cuando KUBEL lo pide (lector_commit). v2: si una ficha pide entrar (sesión de ONRED a medias), entra de nuevo y la repite
+VERSION = 'lector-9'  # v9: ESCRIBE citas en el portal (SQL 62). KUBEL manda en la ronda 1 `citar` (citas en cola); el lector, con la sesión ya válida y ANTES de las valoraciones (que inutilizan la sesión), ejecuta cada una —«Establecer Cita» (servicio Pendiente de cita, 5 postbacks, franja horaria entera 8–20, sin motivo) o «Cambiar Cita» (servicio citado, DDHorasDesde con autopostback que rellena Hasta, motivo 1–7, comentario)— localizando cada control por el final de su name/id (tolerante al prefijo ASP.NET) y la fila por el nº de servicio en la tabla; si no encuentra un control, aborta ESA cita sin enviar nada (error) y sigue con las demás. El resultado de cada cita vuelve a KUBEL (ronda 2, resultados_citas). La detección de «hecho/error» tras el último Aceptar es heurística y puede afinarse con el HTML real de la primera pasada. v8: antes de la ficha pasa por la lista tras entrar y, si ONRED pide el login, apunta la url y las cookies (nombres) en el error; la ficha se manda con «Ver Personas Relacionadas» abierto (teléfonos del asegurado, perjudicados y administrador; solo lectura, si falla se manda la ficha normal). v7: entrar = sesión NUEVA (borra las cookies: tras abrir una Valoración, ONRED deja la sesión del servidor inservible para las fichas y volver a entrar con la misma no basta); tras las valoraciones no se guarda la sesión. v6: si ONRED cierra la sesión en una Valoración, entra de nuevo (hasta 3 veces) y sigue con las demás. v5: lee la «Valoración» de los servicios que pide KUBEL (importe para Facturación). v4: renueva la sesión como mucho una vez por pasada. v3: se actualiza solo cuando KUBEL lo pide (lector_commit). v2: si una ficha pide entrar (sesión de ONRED a medias), entra de nuevo y la repite
 BASE = os.environ.get('ONRED_BASE', 'https://www.funcionareparaciones.es/cronosp/')  # ONRED_BASE: solo pruebas
 KUBEL_URL_DEF = 'https://hytmotuhdxbzpustnlzx.supabase.co/functions/v1/onred-recibir'
 COOKIES = os.environ.get('ONRED_COOKIES', '/var/lib/kubel-onred/cookies.txt')
@@ -244,6 +244,166 @@ def con_personas(p, ruta, html):
     return h2
 
 
+# ---------------------------------------------------------------------------
+# Escribir citas en el portal (SQL 62). SOLO se ejecuta lo que KUBEL manda en `citar`.
+# Cada paso localiza su control por el FINAL del name/id (los prefijos ASP.NET cambian) y, si no está,
+# aborta esa cita sin enviar nada. Nunca se inventa un control ni se fuerza un envío.
+# ---------------------------------------------------------------------------
+def control(html, suf):
+    """Nombre completo (atributo name) del <input>/<select>/<button> cuyo name o id termina en `suf`. None si no está."""
+    suf = suf.lower()
+    for m in re.finditer(r'<(?:input|select|button)\b[^>]*>', html, re.I):
+        t = m.group(0)
+        n = re.search(r'\bname="([^"]*)"', t)
+        i = re.search(r'\bid="([^"]*)"', t)
+        name = htmlmod.unescape(n.group(1)) if n else None
+        idv = htmlmod.unescape(i.group(1)) if i else None
+        if (name and name.lower().endswith(suf)) or (idv and idv.lower().endswith(suf)):
+            return name or idv
+    return None
+
+
+def opciones(html, name):
+    """Valores de las <option> del <select> con ese name, en orden."""
+    m = re.search(r'<select\b[^>]*\bname="' + re.escape(name) + r'"[^>]*>([\s\S]*?)</select>', html, re.I)
+    if not m:
+        return []
+    return [htmlmod.unescape(v) for v in re.findall(r'<option\b[^>]*\bvalue="([^"]*)"', m.group(1), re.I)]
+
+
+def valor_hora(html, name, entero, dos_puntos=False):
+    """El valor de <option> de ese <select> para la hora entera dada. «Establecer» usa 8/08; «Cambiar» usa 08:00."""
+    ops = opciones(html, name)
+    cand = ([f'{entero:02d}:00', f'{entero}:00'] if dos_puntos else [str(entero), f'{entero:02d}'])
+    for c in cand:
+        if c in ops:
+            return c
+    for o in ops:  # por el número de hora que empiece la opción
+        mm = re.match(r'^\s*(\d{1,2})', o)
+        if mm and int(mm.group(1)) == entero:
+            return o
+    return cand[0]
+
+
+def fila_postback(html, numero):
+    """(target, argument) del botón «Select» de la fila del GridView que contiene ese nº de servicio. (None, None) si no está."""
+    for tr in re.findall(r'<tr\b[\s\S]*?</tr>', html, re.I):
+        if re.search(r'>\s*' + re.escape(str(numero)) + r'\s*<', tr):
+            m = re.search(r"__doPostBack\('([^']+)','(Select\$\d+)'\)", tr)
+            if m:
+                return htmlmod.unescape(m.group(1)), htmlmod.unescape(m.group(2))
+    return None, None
+
+
+def postback(p, pagina, html, target='', argument='', extra=None, boton=None):
+    """Un postback ASP.NET: formulario(html) + __EVENTTARGET/ARGUMENT (o un botón) + campos extra. Devuelve el html."""
+    f = formulario(html)
+    f['__EVENTTARGET'] = target
+    f['__EVENTARGUMENT'] = argument
+    if boton:
+        f[boton[0]] = boton[1]
+    if extra:
+        f.update(extra)
+    return p.pedir(pagina, f)
+
+
+def _texto(html):
+    return re.sub(r'\s+', ' ', htmlmod.unescape(re.sub(r'<[^>]+>', ' ', ligero(html)))).strip()
+
+
+def _diag(msg, html):
+    return msg + ': «' + _texto(html)[:200] + '»'
+
+
+def resultado_cita(html):
+    """Interpreta la página tras el último «Aceptar». Devuelve el mensaje si fue bien; lanza Fallo si no."""
+    if pide_login(html):
+        raise Fallo('ONRED cerró la sesión al guardar la cita')
+    t = _texto(html)
+    m = re.search(r'(no se puede|no es posible|obligatori|debe (introducir|seleccionar|elegir)'
+                  r'|fecha[^.]{0,20}(inv|incorrect|anterior)|hora[^.]{0,20}(inv|incorrect)|error)', t, re.I)
+    if m:
+        return None, 'ONRED no aceptó la cita: ' + t[max(0, m.start() - 20):m.start() + 140]
+    return ('Cita puesta en ONRED. ' + t[:160]).strip(), None
+
+
+def establecer_cita(p, html, pagina, c):
+    """«Establecer Cita» (servicio «Pendiente de cita»). 5 postbacks; horas = entero 8..20; sin motivo."""
+    target, arg = fila_postback(html, c['numero'])
+    if not target:
+        raise Fallo('El servicio no aparece en «Pendiente de cita» (¿ya citado, atendido o fuera de plazo?)')
+    html = postback(p, pagina, html, target, arg)                       # 1) seleccionar la fila
+    b = control(html, 'BtnEstablecerCita')
+    if not b:
+        raise Fallo(_diag('No aparece el botón «Establecer Cita»', html))
+    html = postback(p, pagina, html, boton=(b, 'Establecer Cita'))      # 2) abrir Establecer Cita
+    b = control(html, 'BtnPreguntaSi')                                  # 3) «¿Se puede citar?» → Sí (si lo pregunta)
+    if b:
+        html = postback(p, pagina, html, boton=(b, 'Sí'))
+    ddl = control(html, 'DDLEstablecerCitaAccion') or control(html, 'DDLEstablecerCitaAcci')
+    acep = control(html, 'BtnEstablecerCitaAceptar')
+    if not acep:
+        raise Fallo(_diag('No aparece el paso de acción de «Establecer Cita»', html))
+    extra = {ddl: '1'} if ddl else {}                                   # 4) «Introducir fecha y hora» (=1) + Aceptar
+    html = postback(p, pagina, html, extra=extra, boton=(acep, 'Aceptar'))
+    fecha = control(html, 'TxtEstablecerCita1Fecha')
+    desde = control(html, 'DDLHoraDesde1')
+    hasta = control(html, 'DDLHoraHasta1')
+    com = control(html, 'TxtEstablecerCita1Comentario')
+    acep = control(html, 'BtnEstablecerCitaAceptar')
+    if not (fecha and desde and acep):
+        raise Fallo(_diag('No aparece el formulario de fecha/hora de «Establecer Cita»', html))
+    extra = {fecha: c['fecha'], desde: valor_hora(html, desde, c['desde'])}   # 5) fecha + franja + comentario + Aceptar
+    if hasta:
+        extra[hasta] = valor_hora(html, hasta, c['hasta'])
+    if com:
+        extra[com] = c.get('comentario') or ''
+    html = postback(p, pagina, html, extra=extra, boton=(acep, 'Aceptar'))
+    ok, err = resultado_cita(html)
+    if err:
+        raise Fallo(err)
+    return ok
+
+
+def cambiar_cita(p, html, pagina, c):
+    """«Cambiar Cita» (servicio citado). DDHorasDesde con autopostback rellena Hasta; motivo 1..7 + comentario."""
+    target, arg = fila_postback(html, c['numero'])
+    if not target:
+        raise Fallo('El servicio no aparece en «Citado pendiente de atención»')
+    html = postback(p, pagina, html, target, arg)                       # 1) seleccionar la fila
+    b = control(html, 'BtnCambioCita')
+    if not b:
+        raise Fallo(_diag('No aparece el botón «Cambiar Cita»', html))
+    html = postback(p, pagina, html, boton=(b, 'Cambiar Cita'))         # 2) abrir Cambiar Cita
+    fecha = control(html, 'TxtFecCita')
+    desde = control(html, 'DDHorasDesde')
+    if not (fecha and desde):
+        raise Fallo(_diag('No aparece el formulario de «Cambiar Cita»', html))
+    vdesde = valor_hora(html, desde, c['desde'], dos_puntos=True)
+    # 3) fecha + hora desde → autopostback que rellena «Hasta»
+    html = postback(p, pagina, html, target=desde, extra={fecha: c['fecha'], desde: vdesde})
+    hasta = control(html, 'DDHorasHasta')
+    motivo = control(html, 'DDlismtocambiocita')
+    com = control(html, 'TxtComentCita')
+    acep = control(html, 'BtnExeCambioCita')
+    if not acep:
+        raise Fallo(_diag('No aparece el «Aceptar» de «Cambiar Cita»', html))
+    extra = {desde: vdesde}
+    if fecha:
+        extra[control(html, 'TxtFecCita') or fecha] = c['fecha']
+    if hasta:
+        extra[hasta] = valor_hora(html, hasta, c['hasta'], dos_puntos=True)
+    if motivo and c.get('motivo'):
+        extra[motivo] = str(c['motivo'])
+    if com:
+        extra[com] = (c.get('comentario') or '')[:100]
+    html = postback(p, pagina, html, extra=extra, boton=(acep, 'Aceptar'))   # 4) motivo + comentario + Aceptar
+    ok, err = resultado_cita(html)
+    if err:
+        raise Fallo(err)
+    return ok
+
+
 def ligero(html):
     """Quita lo que KUBEL no necesita (estado ASP.NET y scripts) para mandar menos datos."""
     html = re.sub(r'<input[^>]*name="__(VIEWSTATE|EVENTVALIDATION)[^"]*"[^>]*>', '', html, flags=re.I)
@@ -335,6 +495,34 @@ def main():
         if tanda:
             enviadas += a_kubel({'lector': VERSION, 'ronda': 2, 'lectura': r.get('lectura'),
                                  'segundos': seg(), 'fichas': tanda}).get('fichas', 0)
+        # Citas que KUBEL quiere escribir en el portal (SQL 62). Con la sesión ya válida y ANTES de las
+        # valoraciones (que la inutilizan). El resultado de cada una vuelve a KUBEL (ronda 2).
+        citas = r.get('citar') or []
+        if citas:
+            res, hechas = {}, 0
+            for c in citas:
+                if time.time() - inicio > TOPE:
+                    res[c['id']] = {'error': 'Sin tiempo en esta pasada; se reintenta en la siguiente'}
+                    continue
+                try:
+                    prog = 'cita' if c['accion'] == 'establecer' else 'atencion'
+                    html = p.pedir(f'Iniciador.aspx?prog={prog}')
+                    if pide_login(html):
+                        prof = entrar(p, usuario, clave)
+                        html = p.pedir(f'Iniciador.aspx?prog={prog}')
+                        if pide_login(html):
+                            raise Fallo('ONRED pide el login antes de escribir la cita')
+                    pagina = p.ultima
+                    fn = establecer_cita if c['accion'] == 'establecer' else cambiar_cita
+                    res[c['id']] = {'ok': True, 'mensaje': fn(p, html, pagina, c)}
+                    hechas += 1
+                except Fallo as e:
+                    res[c['id']] = {'error': str(e)}
+                except Exception as e:  # noqa: BLE001
+                    res[c['id']] = {'error': f'{type(e).__name__}: {e}'}
+            a_kubel({'lector': VERSION, 'ronda': 2, 'lectura': r.get('lectura'), 'segundos': seg(), 'resultados_citas': res})
+            p.jar.clear()  # tras escribir, sesión nueva para lo que siga (igual que tras las valoraciones)
+            print(f'Citas escritas en ONRED: {hechas}/{len(citas)}.')
         # Valoraciones (importe para Facturación), en tandas de 4 (páginas grandes)
         vals, nval, reentradas = {}, 0, 0
         for n in r.get('valorar') or []:
