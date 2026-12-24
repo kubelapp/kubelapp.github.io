@@ -22,7 +22,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = 'lector-9'  # v9: ESCRIBE citas en el portal (SQL 62). KUBEL manda en la ronda 1 `citar` (citas en cola); el lector, con la sesión ya válida y ANTES de las valoraciones (que inutilizan la sesión), ejecuta cada una —«Establecer Cita» (servicio Pendiente de cita, 5 postbacks, franja horaria entera 8–20, sin motivo) o «Cambiar Cita» (servicio citado, DDHorasDesde con autopostback que rellena Hasta, motivo 1–7, comentario)— localizando cada control por el final de su name/id (tolerante al prefijo ASP.NET) y la fila por el nº de servicio en la tabla; si no encuentra un control, aborta ESA cita sin enviar nada (error) y sigue con las demás. El resultado de cada cita vuelve a KUBEL (ronda 2, resultados_citas). La detección de «hecho/error» tras el último Aceptar es heurística y puede afinarse con el HTML real de la primera pasada. v8: antes de la ficha pasa por la lista tras entrar y, si ONRED pide el login, apunta la url y las cookies (nombres) en el error; la ficha se manda con «Ver Personas Relacionadas» abierto (teléfonos del asegurado, perjudicados y administrador; solo lectura, si falla se manda la ficha normal). v7: entrar = sesión NUEVA (borra las cookies: tras abrir una Valoración, ONRED deja la sesión del servidor inservible para las fichas y volver a entrar con la misma no basta); tras las valoraciones no se guarda la sesión. v6: si ONRED cierra la sesión en una Valoración, entra de nuevo (hasta 3 veces) y sigue con las demás. v5: lee la «Valoración» de los servicios que pide KUBEL (importe para Facturación). v4: renueva la sesión como mucho una vez por pasada. v3: se actualiza solo cuando KUBEL lo pide (lector_commit). v2: si una ficha pide entrar (sesión de ONRED a medias), entra de nuevo y la repite
+VERSION = 'lector-10'  # v10: la fila de la cita se casa por el TEXTO de la celda del nº (como el scraper), no por regex sobre el HTML crudo (toleraba mal &nbsp;/<a>); si localiza la fila pero no el enlace «Select$», o no la localiza, el error trae diagnóstico del HTML real para afinar. v9: ESCRIBE citas en el portal (SQL 62). KUBEL manda en la ronda 1 `citar` (citas en cola); el lector, con la sesión ya válida y ANTES de las valoraciones (que inutilizan la sesión), ejecuta cada una —«Establecer Cita» (servicio Pendiente de cita, 5 postbacks, franja horaria entera 8–20, sin motivo) o «Cambiar Cita» (servicio citado, DDHorasDesde con autopostback que rellena Hasta, motivo 1–7, comentario)— localizando cada control por el final de su name/id (tolerante al prefijo ASP.NET) y la fila por el nº de servicio en la tabla; si no encuentra un control, aborta ESA cita sin enviar nada (error) y sigue con las demás. El resultado de cada cita vuelve a KUBEL (ronda 2, resultados_citas). La detección de «hecho/error» tras el último Aceptar es heurística y puede afinarse con el HTML real de la primera pasada. v8: antes de la ficha pasa por la lista tras entrar y, si ONRED pide el login, apunta la url y las cookies (nombres) en el error; la ficha se manda con «Ver Personas Relacionadas» abierto (teléfonos del asegurado, perjudicados y administrador; solo lectura, si falla se manda la ficha normal). v7: entrar = sesión NUEVA (borra las cookies: tras abrir una Valoración, ONRED deja la sesión del servidor inservible para las fichas y volver a entrar con la misma no basta); tras las valoraciones no se guarda la sesión. v6: si ONRED cierra la sesión en una Valoración, entra de nuevo (hasta 3 veces) y sigue con las demás. v5: lee la «Valoración» de los servicios que pide KUBEL (importe para Facturación). v4: renueva la sesión como mucho una vez por pasada. v3: se actualiza solo cuando KUBEL lo pide (lector_commit). v2: si una ficha pide entrar (sesión de ONRED a medias), entra de nuevo y la repite
 BASE = os.environ.get('ONRED_BASE', 'https://www.funcionareparaciones.es/cronosp/')  # ONRED_BASE: solo pruebas
 KUBEL_URL_DEF = 'https://hytmotuhdxbzpustnlzx.supabase.co/functions/v1/onred-recibir'
 COOKIES = os.environ.get('ONRED_COOKIES', '/var/lib/kubel-onred/cookies.txt')
@@ -285,14 +285,34 @@ def valor_hora(html, name, entero, dos_puntos=False):
     return cand[0]
 
 
-def fila_postback(html, numero):
-    """(target, argument) del botón «Select» de la fila del GridView que contiene ese nº de servicio. (None, None) si no está."""
+def _celda_txt(td):
+    """Texto visible de una celda: quita etiquetas, decodifica entidades y &nbsp;, colapsa espacios. Como el scraper (leerLista)."""
+    return re.sub(r'\s+', ' ', htmlmod.unescape(re.sub(r'<[^>]+>', ' ', td)).replace('\xa0', ' ')).strip()
+
+
+def fila_postback(html, numero, lista_txt):
+    """(target, argument) del «Select» de la fila cuyo nº de servicio es `numero`.
+    Casa el nº como TEXTO de una celda (tolerante a <a>/<span>/&nbsp;, igual que el scraper), no por regex sobre el HTML crudo.
+    Aborta con un Fallo descriptivo (que sirve para afinar con el HTML real) si no encuentra la fila o el enlace Select."""
+    num = str(numero).strip()
+    fila = None
     for tr in re.findall(r'<tr\b[\s\S]*?</tr>', html, re.I):
-        if re.search(r'>\s*' + re.escape(str(numero)) + r'\s*<', tr):
-            m = re.search(r"__doPostBack\('([^']+)','(Select\$\d+)'\)", tr)
-            if m:
-                return htmlmod.unescape(m.group(1)), htmlmod.unescape(m.group(2))
-    return None, None
+        celdas = [_celda_txt(c) for c in re.findall(r'<td\b[^>]*>([\s\S]*?)</td>', tr, re.I)]
+        if num in celdas:
+            fila = tr
+            break
+    if fila is None:
+        en_pagina = bool(re.search(r'(?<!\d)' + re.escape(num) + r'(?!\d)', _celda_txt(html)))
+        nsel = len(re.findall(r"'Select\$\d+'", html))
+        raise Fallo(f'El servicio {num} no aparece en «{lista_txt}» como fila de la lista '
+                    f'(en el texto de la página: {"sí" if en_pagina else "no"}; filas con «Select$» en la página: {nsel}). '
+                    '¿Ya citado, atendido, fuera de plazo o en otra página de la lista?')
+    m = re.search(r"__doPostBack\('([^']+)','(Select\$\d+)'\)", fila)
+    if not m:
+        controles = ' | '.join(c[:90] for c in re.findall(r'<(?:a|input|button)\b[^>]*>', fila)[:6])
+        raise Fallo(f'Fila del servicio {num} localizada en «{lista_txt}», pero sin el enlace «Select$» esperado. '
+                    f'Controles de la fila: {controles[:320]}')
+    return htmlmod.unescape(m.group(1)), htmlmod.unescape(m.group(2))
 
 
 def postback(p, pagina, html, target='', argument='', extra=None, boton=None):
@@ -329,9 +349,7 @@ def resultado_cita(html):
 
 def establecer_cita(p, html, pagina, c):
     """«Establecer Cita» (servicio «Pendiente de cita»). 5 postbacks; horas = entero 8..20; sin motivo."""
-    target, arg = fila_postback(html, c['numero'])
-    if not target:
-        raise Fallo('El servicio no aparece en «Pendiente de cita» (¿ya citado, atendido o fuera de plazo?)')
+    target, arg = fila_postback(html, c['numero'], 'Pendiente de cita')
     html = postback(p, pagina, html, target, arg)                       # 1) seleccionar la fila
     b = control(html, 'BtnEstablecerCita')
     if not b:
@@ -367,9 +385,7 @@ def establecer_cita(p, html, pagina, c):
 
 def cambiar_cita(p, html, pagina, c):
     """«Cambiar Cita» (servicio citado). DDHorasDesde con autopostback rellena Hasta; motivo 1..7 + comentario."""
-    target, arg = fila_postback(html, c['numero'])
-    if not target:
-        raise Fallo('El servicio no aparece en «Citado pendiente de atención»')
+    target, arg = fila_postback(html, c['numero'], 'Citado pendiente de atención')
     html = postback(p, pagina, html, target, arg)                       # 1) seleccionar la fila
     b = control(html, 'BtnCambioCita')
     if not b:
