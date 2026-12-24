@@ -1348,6 +1348,18 @@ async function sincronizar(admin: SupabaseClient, ciaId: number, usuario: string
   const s = new Sesion();
   await entrar(s, usuario, clave);
 
+  // Mantener caliente el pase «ut» de la cuenta (común a toda la cuenta, ~12 h) para que «Leer de SIGMA» (sigma-fotos)
+  // no tenga que hacer login en el primer clic: se reutiliza el login de esta pasada (cada 15 min), se pide el pase de
+  // un servicio cualquiera (fechaccion.php, solo lectura) y se guarda en sigma_sesion. Best-effort: la pasada sigue igual.
+  try {
+    const { data: algun } = await admin.from('partes').select('numero_servicio')
+      .eq('sigma_cuenta', cuenta).not('numero_servicio', 'is', null).not('estado', 'in', '(cerrado,anulado)').limit(1).maybeSingle();
+    if (algun?.numero_servicio) {
+      const ut = await paseRepaso(s, algun.numero_servicio);
+      if (ut) await admin.from('sigma_sesion').upsert({ cuenta, ut, ut_en: new Date().toISOString() }, { onConflict: 'cuenta' });
+    }
+  } catch { /* la caché es opcional */ }
+
   let lis: Awaited<ReturnType<typeof leerTodoElListado>>;
   try {
     lis = await leerTodoElListado(s);
