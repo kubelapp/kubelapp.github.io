@@ -5,6 +5,8 @@
 // Marca los partes SIN PRIMER CONTACTO (Gestión repaso del portal + estado 15).
 // Marca las CADUCADAS / CADUCAN HOY (filtro Caducidad del listado: REDES, RESTO, CLIENTE) y cuándo salen.
 // También manda a SIGMA lo que la oficina ha aprobado en "Envíos a SIGMA" (Repaso e Informar citas).
+// v37 (24/12/2026): además de los estados 6/16, se auto-descartan (sin error) los Repaso que SIGMA bloquea por
+//   «Estudio de presupuesto» y «Pendiente Calidad» (ver BLOQUEOS_ESTADO_REPASO).
 // Marca los servicios con el Repaso BLOQUEADO por "Documento de Iva pendiente de Validar" (partes.sigma_iva_pendiente):
 // lo comprueba en el portal (~20 servicios por cuenta y pasada) y al fallar un Repaso. La oficina no puede hacer Repaso
 // de esos servicios; en su lugar envía un mensaje a tramitación (envío tipo 'tramitacion' → pestaña Su Gestor/Tramitador).
@@ -549,6 +551,11 @@ class BloqueadoPorEstado extends Error {}
 const BLOQUEOS_ESTADO_REPASO: [RegExp, string][] = [
   [/aplazamiento\s+pte\.?\s+cia/i, '«Aplazamiento Pte. Cia./Perito»'],
   [/confirmaci[oó]n\s+o\s+presupuesto\s+pendiente\s+de\s+tramitar/i, '«Confirmación o Presupuesto pendiente de tramitar»'],
+  // v37 (24/12/2026): mismos casos que los anteriores (SIGMA devuelve el estado como texto en «code» y no deja Repaso):
+  //   «Estudio de presupuesto» y «Pendiente Calidad». Se descartan solos (no es un error del robot); cuando el servicio
+  //   se desbloquee, el flujo normal pedirá un Repaso nuevo.
+  [/estudio\s+de\s+presupuesto/i, '«Estudio de presupuesto»'],
+  [/pendiente\s+calidad/i, '«Pendiente Calidad»'],
 ];
 function bloqueoEstadoRepaso(codes: { code?: unknown }[] | undefined): string | null {
   for (const x of codes || []) {
