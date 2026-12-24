@@ -279,6 +279,21 @@ class Sesiones {
 // Con el resultado, fnol-data-sorter da los datos del formulario. Lo que el formulario rellena solo sale del
 // clasificador (getResults del componente). El envío (confirm-fnol) lo hace sigma-sync al aprobar en KUBEL.
 const API_FNOL = 'https://mawmods.plataforma-smart.com/me';
+// Caché del pase «ut» de la Confirmación (JSON API), común a toda la cuenta y válido ~12 h en el portal. Guardarlo
+// evita el login PHP + la página confirval.php en cada «Leer de SIGMA» (lo lento). Fail-safe: si la tabla no existe o
+// algo falla, utCacheado devuelve null y se sigue por el camino de siempre (login + paseConfir); guardarUt no estorba.
+const UT_TTL_MS = 8 * 3600_000; // 8 h de margen sobre las ~12 h que vale el pase en el portal
+async function utCacheado(admin: SupabaseClient, cuenta: string): Promise<string | null> {
+  try {
+    const { data } = await admin.from('sigma_sesion').select('ut, ut_en').eq('cuenta', cuenta).maybeSingle();
+    if (data?.ut && data.ut_en && Date.now() - new Date(data.ut_en).getTime() < UT_TTL_MS) return data.ut as string;
+  } catch { /* sin caché: se sigue sin ella */ }
+  return null;
+}
+async function guardarUt(admin: SupabaseClient, cuenta: string, ut: string) {
+  try { await admin.from('sigma_sesion').upsert({ cuenta, ut, ut_en: new Date().toISOString() }, { onConflict: 'cuenta' }); }
+  catch { /* la caché es opcional */ }
+}
 async function paseConfir(s: Sesion, n: string) {
   // A veces el portal deja el pase vacío: se repite (la segunda vez pasando antes por la ficha, como haría una persona)
   for (let i = 0; i < 3; i++) {
@@ -295,6 +310,7 @@ async function fnolApi(ut: string, ruta: string, cuerpo: unknown): Promise<any> 
   for (let i = 0; i < 2; i++) {
     const r = await fetch(`${API_FNOL}/${ruta}`, { method: 'POST', body: JSON.stringify(cuerpo), signal: AbortSignal.timeout(20000),
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ut}`, Version: '3.0.0', 'User-Agent': UA, Origin: 'https://web.multiasistencia.com', Referer: BASE + 'confirval.php' } });
+    if (r.status === 401 || r.status === 403) throw new Error('UT_CADUCADO'); // pase caducado: quien llama reintenta con login
     const t = await r.text();
     let j; try { j = JSON.parse(t); } catch { throw new Error(`Respuesta rara del servicio de Confirmación (${r.status})`); }
     // «PASARELA: Error interno…» es pasajero: se repite una vez
@@ -336,9 +352,7 @@ function resumenClasi(ex: Expediente) {
     falta_mantenimiento: !!ex.FaltaMantenimiento, stop: !!ex.StopConfirmacion, segunda_vivienda: !!ex.SegundaVivienda,
   };
 }
-async function leerConfirmacion(s: Sesion, n: string): Promise<Record<string, unknown>> {
-  const ut = await paseConfir(s, n);
-  if (!ut) throw new Error('No se pudo abrir la pestaña Confirmación de este servicio');
+async function leerConfirmacion(ut: string, n: string): Promise<Record<string, unknown>> {
   const ini = await fnolApi(ut, 'fnol-initial-data', { reparation: n });
   const leerFt = async () => { try { const f = await fnolApi(ut, 'fasttrack-initial-data', { reparation: n }); return f?.success ? f.data : null; } catch { return null; } };
   if (!ini?.success) {
@@ -495,13 +509,25 @@ async function procesar(admin: SupabaseClient, secreto: string) {
     const { data: ps } = await admin.from('partes').select('id, numero_servicio, sigma_cuenta, sigma_confirmado_en').not('sigma_confir_pedir', 'is', null).limit(1);
     if (!ps?.length) break;
     const p = ps[0];
-    let r: Record<string, unknown>;
+    const cuenta = p.sigma_cuenta ?? '';
+    let r: Record<string, unknown> | null = null;
     try {
-      if (!CUENTAS[p.sigma_cuenta ?? '']) throw new Error('El servicio no tiene cuenta de SIGMA');
-      r = await leerConfirmacion(await ses.de(p.sigma_cuenta!), p.numero_servicio);
+      if (!CUENTAS[cuenta]) throw new Error('El servicio no tiene cuenta de SIGMA');
+      // Con el pase «ut» cacheado se lee por la API JSON sin login ni confirval.php (lo lento de SIGMA).
+      const ut = await utCacheado(admin, cuenta);
+      if (ut) {
+        try { r = await leerConfirmacion(ut, p.numero_servicio); }
+        catch (err) { if ((err as Error).message !== 'UT_CADUCADO') throw err; } // caducado → relogin abajo
+      }
+      if (!r) { // sin pase válido: login + confirval.php para sacar uno nuevo, se guarda y se reutiliza ~8 h
+        const utNuevo = await paseConfir(await ses.de(cuenta), p.numero_servicio);
+        if (!utNuevo) throw new Error('No se pudo abrir la pestaña Confirmación de este servicio');
+        await guardarUt(admin, cuenta, utNuevo);
+        r = await leerConfirmacion(utNuevo, p.numero_servicio);
+      }
     } catch (err) { r = { estado: 'error', error: (err as Error).message }; }
     const upd: Record<string, unknown> = { sigma_confir: { ...r, leido: ahora() }, sigma_confir_en: ahora(), sigma_confir_pedir: null };
-    if (r.estado === 'confirmado' && !p.sigma_confirmado_en) upd.sigma_confirmado_en = ahora();
+    if (r!.estado === 'confirmado' && !p.sigma_confirmado_en) upd.sigma_confirmado_en = ahora();
     await admin.from('partes').update(upd).eq('id', p.id);
     leidos++;
   }
@@ -659,9 +685,11 @@ Deno.serve(async (req) => {
       return json(await importarFotos(admin));
     }
     const verconfir2 = url.searchParams.get('leerconfir');
-    if (verconfir2) { // v7: lo mismo que guarda «Leer de SIGMA», sin guardar nada
+    if (verconfir2) { // v7: lo mismo que guarda «Leer de SIGMA», sin guardar nada (diagnóstico: login directo, sin caché)
       const ses = new Sesiones();
-      return json(await leerConfirmacion(await ses.de(url.searchParams.get('cuenta') || 'VLL'), verconfir2));
+      const utDiag = await paseConfir(await ses.de(url.searchParams.get('cuenta') || 'VLL'), verconfir2);
+      if (!utDiag) return json({ error: 'No se pudo abrir la pestaña Confirmación de este servicio' });
+      return json(await leerConfirmacion(utDiag, verconfir2));
     }
     // v6.1 (07/11): diagnóstico de SOLO LECTURA de la Confirmación completa (confirval.php y clasificador de daños).
     //   ?verclasi=N&cuenta=VLL → atributos del componente, scripts, fnol-initial-data en bruto, urlWs y urlClasi.

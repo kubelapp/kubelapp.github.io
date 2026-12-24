@@ -2930,7 +2930,7 @@ const PASOS_SIGMA = [
   ['altas', 'Altas y dormidas'], ['ptto', 'Presupuesto'], ['cierre', 'Cierre'],
 ];
 const TXT_FOTO_SIGMA = { null: 'Sin enviar', aprobado: 'En cola', enviando: 'Subiendo…', enviado: '✓ En SIGMA', error: '⚠ Error', omitido: 'No se sube' };
-let pasoSel = 'fotos', pasosParte = null, pasosFotos = [], pasosSel = new Set(), pasosTimer = null;
+let pasoSel = 'fotos', pasosParte = null, pasosFotos = [], pasosSel = new Set(), pasosTimer = null, pasosPollHasta = 0;
 
 function estadoPasos(p, fotos) {
   const portal = p.sigma_fotos && !p.sigma_fotos.error ? p.sigma_fotos : null;
@@ -2983,10 +2983,12 @@ async function pintarPasos(parteId) {
     if (guardar.com && $('#doc-com')) $('#doc-com').value = guardar.com;
     if (scroll != null) caja.closest('.ficha-paneles').scrollTop = scroll;
   }
-  // Mientras el robot trabaja, se vuelve a mirar cada 4 s
+  // Mientras el robot trabaja se vuelve a mirar: tras pulsar tú un botón, rápido (1,5 s) durante ~45 s para que el
+  // resultado se vea en cuanto llega; pasado ese rato, al ritmo de fondo de 4 s. El flag _pedir se limpia al acabar
+  // (bien o con error), así que el sondeo se para solo; pasosPollHasta solo decide cada cuánto se mira.
   if (pasosFotos.some((f) => ['aprobado', 'enviando'].includes(f.sigma_estado)) || pasosDocs.some((d) => ['aprobado', 'enviando'].includes(d.sigma_estado)) || p.sigma_fotos_pedir
     || p.sigma_confir_pedir || (p.sigma_envios || []).some((e) => e.tipo === 'confirmacion' && ['aprobado', 'enviando'].includes(e.estado)))
-    pasosTimer = setTimeout(() => pintarPasos(parteId), 4000);
+    pasosTimer = setTimeout(() => pintarPasos(parteId), Date.now() < pasosPollHasta ? 1500 : 4000);
 }
 
 // ---------- 3 · Documentos (v2.55, SQL 33) ----------
@@ -3266,6 +3268,7 @@ async function aprobarConfirRapida(parteId, c, val) {
 async function leerConfirSigma(parteId) {
   const { error } = await sb.rpc('leer_confir_sigma', { parte: parteId });
   if (error) return fallo(error);
+  pasosPollHasta = Date.now() + 45000;
   aviso('Leyendo la Confirmación en SIGMA…'); pintarPasos(parteId);
 }
 async function aprobarConfirSigma(parteId) {
@@ -3438,6 +3441,7 @@ async function cambiarTipoFoto(id) {
 async function comprobarFotosSigma(parteId) {
   const { error } = await sb.rpc('comprobar_fotos_sigma', { parte: parteId });
   if (error) return fallo(error);
+  pasosPollHasta = Date.now() + 45000;
   aviso('Leyendo las fotos del portal…'); pintarPasos(parteId);
 }
 async function subirFotosSigma(input, tipo, parteId) {
