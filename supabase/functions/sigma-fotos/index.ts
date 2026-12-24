@@ -1,4 +1,7 @@
-// KUBEL — Robot sigma-fotos (v7, 07/11/2026). v7: paso 2 · Confirmación: «Leer de SIGMA» (partes.sigma_confir_pedir, SQL 36)
+// KUBEL — Robot sigma-fotos (v8, 24/12/2026). v8: BORRA Documentos Asociados en SIGMA (cola documentos_sigma.sigma_borrar_pedir):
+//   abre docservicio.php, marca «marcado[]» + «borrardocumentos», confirma que ya no está y borra la fila + el fichero de Storage;
+//   si el portal ya no lo tenía (fantasma: subió bien y SIGMA lo retiró), lo da por borrado. El albarán no se borra desde aquí.
+// v7 (07/11/2026). v7: paso 2 · Confirmación: «Leer de SIGMA» (partes.sigma_confir_pedir, SQL 36)
 // lee la Confirmación (variante, clasificador de daños hecho o no, formulario que rellena el portal); ?leerconfir=N&cuenta= = diagnóstico.
 // v6 (06/11/2026). v6: ?importar=1 TRAE A KUBEL las fotos que ya hay en el portal
 // (SQL 35, tabla fotos_portal; Storage portal/<parte>/<codigo>.jpg): lee la pestaña Fotografías de cada servicio
@@ -203,6 +206,19 @@ async function subirDoc(s: Sesion, d: Doc, datos: Uint8Array): Promise<{ texto: 
   const avisos = avisosPortal(respuesta).filter((t) => !/Acrobat/i.test(t));
   console.error('documento no aparece', n, d.id, avisos, respuesta.replace(/\s+/g, ' ').slice(0, 1500));
   throw new Error(`El portal no guardó el documento${avisos.length ? ': ' + avisos.join(' · ') : ' (sin mensaje)'}`);
+}
+
+// Código del documento en SIGMA, guardado al enviarlo dentro de sigma_resultado («… · 38463185»).
+const codigoDoc = (res: string | null) => (res || '').match(/·\s*(\d{6,})\b/)?.[1] || null;
+// Borra un Documento Asociado en el portal (no aplica al albarán, que va en su sección sin casilla «marcado[]»).
+// borrado=true si lo quita; yaNoEstaba=true si el portal ya no lo tenía (subió bien y SIGMA lo retiró después: el «fantasma»).
+async function borrarDocEnSigma(s: Sesion, n: string, codigo: string): Promise<{ borrado: boolean; yaNoEstaba: boolean }> {
+  const antes = docsPortal(await abrirDocs(s, n));
+  if (!antes.docs.some((x) => x.codigo === codigo)) return { borrado: false, yaNoEstaba: true };
+  await s.pedir('docservicio.php', { multi: multipart([['marcado[]', codigo], ['borrardocumentos', 'Borrar'], ...ocultosDocs(n)]) });
+  const despues = docsPortal(await abrirDocs(s, n));
+  if (despues.docs.some((x) => x.codigo === codigo)) throw new Error('el portal no lo borró (sigue en Documentos)');
+  return { borrado: true, yaNoEstaba: false };
 }
 
 type Foto = {
@@ -412,7 +428,7 @@ async function procesar(admin: SupabaseClient, secreto: string) {
   await admin.from('fotos').update({ sigma_estado: 'error', sigma_resultado: 'Subida interrumpida: mira la pestaña Fotografías del servicio en SIGMA antes de reintentar' })
     .eq('sigma_estado', 'enviando').lt('sigma_actualizado_en', new Date(Date.now() - 10 * 60000).toISOString());
   const ses = new Sesiones();
-  let subidas = 0, leidos = 0; const errores: Record<string, string[]> = {};
+  let subidas = 0, leidos = 0, borrados = 0; const errores: Record<string, string[]> = {};
 
   // 1) Fotos en cola, de una en una
   while (Date.now() - t0 < TOPE_MS) {
@@ -486,6 +502,32 @@ async function procesar(admin: SupabaseClient, secreto: string) {
     }
   }
 
+  // 1c) Documentos a BORRAR de SIGMA (uno a uno). Pendiente = sigma_borrar_pedir no nulo.
+  while (Date.now() - t0 < TOPE_MS) {
+    const { data: bor } = await admin.from('documentos_sigma')
+      .select('id, parte_id, tipo_codigo, tipo_nombre, ruta, sigma_resultado, parte:partes!inner(numero_servicio, sigma_cuenta, estado)')
+      .not('sigma_borrar_pedir', 'is', null).order('sigma_borrar_pedir').limit(1);
+    if (!bor?.length) break;
+    const d = bor[0] as unknown as { id: string; parte_id: string; tipo_codigo: string; tipo_nombre: string; ruta: string | null; sigma_resultado: string | null; parte: { numero_servicio: string; sigma_cuenta: string | null; estado: string } };
+    // Reclamar: solo lo procesa quien consiga dejar sigma_borrar_pedir en null (sin tocar sigma_estado: el disparador solo bloquea el borrado si está «enviando»).
+    const { data: mio } = await admin.from('documentos_sigma').update({ sigma_borrar_pedir: null, sigma_actualizado_en: ahora() })
+      .eq('id', d.id).not('sigma_borrar_pedir', 'is', null).select('id');
+    if (!mio?.length) continue;
+    const n = d.parte.numero_servicio, cuenta = d.parte.sigma_cuenta ?? '', codigo = codigoDoc(d.sigma_resultado);
+    try {
+      if (d.tipo_codigo === 'ALB') throw new Error('el albarán no se borra desde aquí');
+      if (!codigo) throw new Error('no hay código de SIGMA guardado para este documento');
+      if (!CUENTAS[cuenta]) throw new Error('el servicio no tiene cuenta de SIGMA');
+      await borrarDocEnSigma(await ses.de(cuenta), n, codigo);
+      if (d.ruta) await admin.storage.from('fotos').remove([d.ruta]);
+      await admin.from('documentos_sigma').delete().eq('id', d.id);
+      borrados++;
+    } catch (err) {
+      // No tocamos sigma_estado ni sigma_resultado (ahí vive el código): la fila sigue «enviado» y el usuario puede reintentar desde KUBEL.
+      (errores[cuenta || '?'] ??= []).push(`${n}: borrar documento · ${(err as Error).message}`);
+    }
+  }
+
   // 2) «↻ Comprobar en SIGMA»: leer lo que tiene el portal (fotos y documentos)
   while (Date.now() - t0 < TOPE_MS) {
     const { data: ps } = await admin.from('partes').select('id, numero_servicio, sigma_cuenta').not('sigma_fotos_pedir', 'is', null).limit(1);
@@ -540,7 +582,7 @@ async function procesar(admin: SupabaseClient, secreto: string) {
       });
     } catch (err) { console.error('aviso fotos', (err as Error).message); }
   }
-  return { subidas, leidos, errores: Object.values(errores).flat().length, segundos: Math.round((Date.now() - t0) / 1000) };
+  return { subidas, borrados, leidos, errores: Object.values(errores).flat().length, segundos: Math.round((Date.now() - t0) / 1000) };
 }
 
 // ---------- v6 · Traer a KUBEL las fotos del portal (SQL 35) ----------
