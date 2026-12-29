@@ -9,6 +9,8 @@
 //   «Estudio de presupuesto» y «Pendiente Calidad» (ver BLOQUEOS_ESTADO_REPASO).
 // v40 (24/12/2026): aplazado 3+ veces (código 1213) ya NO es error: SIGMA guarda el aplazamiento en ese mismo envío y solo
 //   avisa de posible penalización. El robot lo comprueba en la ficha y lo da por bueno; NO reenvía (eso daba "aplazada hoy").
+// v41 (29/12/2026): la saturación del portal (50x) COMPROBADA sin guardar ya NO queda como «error» en la bandeja: se reencola
+//   y la cola la reintenta sola hasta 5 veces (clase Saturado). Solo si sigue fallando tras 5 intentos pasa a error.
 // Marca los servicios con el Repaso BLOQUEADO por "Documento de Iva pendiente de Validar" (partes.sigma_iva_pendiente):
 // lo comprueba en el portal (~20 servicios por cuenta y pasada) y al fallar un Repaso. La oficina no puede hacer Repaso
 // de esos servicios; en su lugar envía un mensaje a tramitación (envío tipo 'tramitacion' → pestaña Su Gestor/Tramitador).
@@ -539,6 +541,8 @@ const minutoMadrid = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/
 const esperar = (ms: number) => new Promise((r) => setTimeout(r, ms));
 // Fallo del portal en el que no se sabe si el cambio se guardó
 class Dudoso extends Error {}
+// Portal saturado (50x) y COMPROBADO que no se guardó nada: no es un error accionable, se reintenta solo (la cola, cada 2 min)
+class Saturado extends Error {}
 // El portal bloquea el Repaso porque el documento de IVA está pendiente de validar por SIGMA
 class IvaPendiente extends Error {}
 // Informar citas: el portal no tiene ninguna cita pendiente (ya informada o retirada en SIGMA) → no es un error
@@ -623,7 +627,7 @@ async function enviarRepaso(s: Sesion, e: Envio): Promise<string> {
     if (!(err instanceof Dudoso)) throw err;
     await esperar(5000);
     try { ini = await api('review-initial-data', { reparation: n }); }
-    catch (err2) { throw new Error(`Portal SIGMA saturado: ${(err2 as Error).message}. No se envió nada; reintenta en un rato`); }
+    catch (err2) { throw new Saturado(`Portal SIGMA saturado al abrir el Repaso (${(err2 as Error).message}); no se envió nada`); }
   }
   // Cita anterior sin informar (APPEND_PENDING_APPOINTMENTS): regla de la oficina (19/10/2026) → el robot la informa
   // sola, genérica: Visita realizada · 609 Finalizado no requiere nueva cita · comentario «OK» · fecha/hora CITADAS.
@@ -758,7 +762,7 @@ async function guardarRepaso(s: Sesion, e: Envio, n: string, ini: any, api: (rut
       try { guardado = await yaGuardado(); }
       catch { throw new Error(`Portal SIGMA saturado (${err.message}) y no se pudo comprobar si se guardó: mira la ficha en el portal antes de reintentar`); }
       if (guardado) return resumen(' (comprobado en la ficha tras un fallo del portal)');
-      if (dudas > 1) throw new Error(`Portal SIGMA saturado dos veces (${err.message}). Comprobado: no se guardó nada; reintenta en un rato`);
+      if (dudas > 1) throw new Saturado(`Portal SIGMA saturado (${err.message}); comprobado en la ficha que no se guardó nada`);
       sms = false; mantenida = false; enviar = cmd; // no se guardó: se repite desde el principio una vez
       continue;
     }
@@ -1246,6 +1250,7 @@ const ORDEN_ENVIO: Record<string, number> = { informar_cita: 0, confirmacion: 1,
 const TOPE_ENVIOS_MS = 85000;       // desde que llega la petición: no se empieza otro envío a partir de aquí
 const TOPE_TRABAJADOR_MS = 110000;  // desde que arrancó el trabajador
 const MAX_PASADAS_ENVIANDO = 3;     // pasadas a la vez por cuenta (cada una tiene un solo envío en «enviando»)
+const MAX_REINTENTOS_SATURADO = 5;  // saturación 50x comprobada sin guardar: reintentos solos por la cola antes de rendirse
 const ARRANQUE_TRABAJADOR = Date.now();
 async function procesarEnvios(admin: SupabaseClient, cuenta: string, nombre: string, usuario: string, clave: string, secretoAvisos: string, inicio = Date.now()) {
   const tope = Math.min(inicio + TOPE_ENVIOS_MS, ARRANQUE_TRABAJADOR + TOPE_TRABAJADOR_MS);
@@ -1258,6 +1263,8 @@ async function procesarEnvios(admin: SupabaseClient, cuenta: string, nombre: str
     .eq('estado', 'enviando').lt('actualizado_en', hace10min);
   // Reserva el siguiente envío que se pueda mandar. Sin tiempo o sin nada que mandar → null
   let s: Sesion | null = null;
+  // Servicios reencolados por saturación en ESTA pasada: no se vuelven a coger ahora (los recoge la cola en la siguiente)
+  const reintentables = new Set<string>();
   const siguiente = async (primero: boolean): Promise<Envio | null> => {
     for (let vuelta = 0; vuelta < 20 && Date.now() < tope; vuelta++) {
       const { data: cola } = await admin.from('sigma_envios')
@@ -1270,7 +1277,7 @@ async function procesarEnvios(admin: SupabaseClient, cuenta: string, nombre: str
       // Orden: Informar citas → Confirmación → Repaso → mensajes a tramitación (SIGMA no deja hacer Repaso con la confirmación pendiente)
       const e = (cola as Envio[])
         .sort((a, b) => (ORDEN_ENVIO[a.tipo] ?? 9) - (ORDEN_ENVIO[b.tipo] ?? 9) || String(a.creado_en).localeCompare(String(b.creado_en)))
-        .find((x) => x.tipo === 'tramitacion' || !ocupados.has(x.parte_id)); // otra pasada está con este servicio: se respeta el orden
+        .find((x) => (x.tipo === 'tramitacion' || !ocupados.has(x.parte_id)) && !reintentables.has(x.parte_id)); // otra pasada está con este servicio: se respeta el orden
       if (!e) return null;
       if (!s) { const ses = new Sesion(); await entrar(ses, usuario, clave); s = ses; } // si falla, todo sigue en «aprobado»
       // Reservar (evita que dos pasadas manden lo mismo)
@@ -1305,6 +1312,19 @@ async function procesarEnvios(admin: SupabaseClient, cuenta: string, nombre: str
       if ((err instanceof SinConfirmar || err instanceof BloqueadoPorEstado) && e.tipo === 'repaso') {
         await admin.from('sigma_envios').update({ estado: 'descartado', resultado: (err as Error).message }).eq('id', e.id);
         await admin.from('partes').update({ sigma_ficha_en: null }).eq('id', e.parte_id);
+        continue;
+      }
+      // Portal saturado y comprobado que no se guardó nada: no es un error accionable. Se reencola (la cola lo reintenta
+      // cada 2 min) hasta MAX_REINTENTOS_SATURADO veces, así una saturación pasajera ya no aparece como error en la bandeja.
+      if (err instanceof Saturado) {
+        const n = (e.intentos ?? 0) + 1;
+        if (n <= MAX_REINTENTOS_SATURADO) {
+          reintentables.add(e.parte_id);
+          await admin.from('sigma_envios').update({ estado: 'aprobado', intentos: n, resultado: `${(err as Error).message}. Reintento automático ${n}/${MAX_REINTENTOS_SATURADO}…` }).eq('id', e.id);
+          continue;
+        }
+        await admin.from('sigma_envios').update({ estado: 'error', resultado: `${(err as Error).message}. Sigue sin poder tras ${MAX_REINTENTOS_SATURADO} reintentos; inténtalo más tarde` }).eq('id', e.id);
+        errores.push(`${e.parte.numero_servicio}: portal saturado (${MAX_REINTENTOS_SATURADO} reintentos sin éxito)`);
         continue;
       }
       if (e.tipo !== 'tramitacion') fallidos.add(e.parte_id);
