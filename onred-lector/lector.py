@@ -22,7 +22,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = 'lector-12'  # v12: el postback de selección va en el ONCLICK del <tr> y ONRED escapa las comillas como &#39; → se DESESCAPA la fila antes de casar `__doPostBack('…','Select$N')` (v10/v11 buscaban comillas literales y no lo encontraban). v11: diagnóstico con HTML REAL (ventana del crudo alrededor del nº + patrones __doPostBack de la página) cuando localiza la fila pero no el «Select$»; para ver el control real de selección sin adivinar. v10: la fila de la cita se casa por el TEXTO de la celda del nº (como el scraper), no por regex sobre el HTML crudo (toleraba mal &nbsp;/<a>). v9: ESCRIBE citas en el portal (SQL 62). KUBEL manda en la ronda 1 `citar` (citas en cola); el lector, con la sesión ya válida y ANTES de las valoraciones (que inutilizan la sesión), ejecuta cada una —«Establecer Cita» (servicio Pendiente de cita, 5 postbacks, franja horaria entera 8–20, sin motivo) o «Cambiar Cita» (servicio citado, DDHorasDesde con autopostback que rellena Hasta, motivo 1–7, comentario)— localizando cada control por el final de su name/id (tolerante al prefijo ASP.NET) y la fila por el nº de servicio en la tabla; si no encuentra un control, aborta ESA cita sin enviar nada (error) y sigue con las demás. El resultado de cada cita vuelve a KUBEL (ronda 2, resultados_citas). La detección de «hecho/error» tras el último Aceptar es heurística y puede afinarse con el HTML real de la primera pasada. v8: antes de la ficha pasa por la lista tras entrar y, si ONRED pide el login, apunta la url y las cookies (nombres) en el error; la ficha se manda con «Ver Personas Relacionadas» abierto (teléfonos del asegurado, perjudicados y administrador; solo lectura, si falla se manda la ficha normal). v7: entrar = sesión NUEVA (borra las cookies: tras abrir una Valoración, ONRED deja la sesión del servidor inservible para las fichas y volver a entrar con la misma no basta); tras las valoraciones no se guarda la sesión. v6: si ONRED cierra la sesión en una Valoración, entra de nuevo (hasta 3 veces) y sigue con las demás. v5: lee la «Valoración» de los servicios que pide KUBEL (importe para Facturación). v4: renueva la sesión como mucho una vez por pasada. v3: se actualiza solo cuando KUBEL lo pide (lector_commit). v2: si una ficha pide entrar (sesión de ONRED a medias), entra de nuevo y la repite
+VERSION = 'lector-13'  # v13: «Establecer Cita» — el paso de acción (DDL) SOLO se hace si el formulario de fecha aún no está (v12 pulsaba Aceptar sobre el form vacío y ONRED rebotaba al menú); si falta el form, el error vuelca el inventario de controles reales del diálogo para afinar. v12: el postback de selección va en el ONCLICK del <tr> y ONRED escapa las comillas como &#39; → se DESESCAPA la fila antes de casar `__doPostBack('…','Select$N')` (v10/v11 buscaban comillas literales y no lo encontraban). v11: diagnóstico con HTML REAL (ventana del crudo alrededor del nº + patrones __doPostBack de la página) cuando localiza la fila pero no el «Select$»; para ver el control real de selección sin adivinar. v10: la fila de la cita se casa por el TEXTO de la celda del nº (como el scraper), no por regex sobre el HTML crudo (toleraba mal &nbsp;/<a>). v9: ESCRIBE citas en el portal (SQL 62). KUBEL manda en la ronda 1 `citar` (citas en cola); el lector, con la sesión ya válida y ANTES de las valoraciones (que inutilizan la sesión), ejecuta cada una —«Establecer Cita» (servicio Pendiente de cita, 5 postbacks, franja horaria entera 8–20, sin motivo) o «Cambiar Cita» (servicio citado, DDHorasDesde con autopostback que rellena Hasta, motivo 1–7, comentario)— localizando cada control por el final de su name/id (tolerante al prefijo ASP.NET) y la fila por el nº de servicio en la tabla; si no encuentra un control, aborta ESA cita sin enviar nada (error) y sigue con las demás. El resultado de cada cita vuelve a KUBEL (ronda 2, resultados_citas). La detección de «hecho/error» tras el último Aceptar es heurística y puede afinarse con el HTML real de la primera pasada. v8: antes de la ficha pasa por la lista tras entrar y, si ONRED pide el login, apunta la url y las cookies (nombres) en el error; la ficha se manda con «Ver Personas Relacionadas» abierto (teléfonos del asegurado, perjudicados y administrador; solo lectura, si falla se manda la ficha normal). v7: entrar = sesión NUEVA (borra las cookies: tras abrir una Valoración, ONRED deja la sesión del servidor inservible para las fichas y volver a entrar con la misma no basta); tras las valoraciones no se guarda la sesión. v6: si ONRED cierra la sesión en una Valoración, entra de nuevo (hasta 3 veces) y sigue con las demás. v5: lee la «Valoración» de los servicios que pide KUBEL (importe para Facturación). v4: renueva la sesión como mucho una vez por pasada. v3: se actualiza solo cuando KUBEL lo pide (lector_commit). v2: si una ficha pide entrar (sesión de ONRED a medias), entra de nuevo y la repite
 BASE = os.environ.get('ONRED_BASE', 'https://www.funcionareparaciones.es/cronosp/')  # ONRED_BASE: solo pruebas
 KUBEL_URL_DEF = 'https://hytmotuhdxbzpustnlzx.supabase.co/functions/v1/onred-recibir'
 COOKIES = os.environ.get('ONRED_COOKIES', '/var/lib/kubel-onred/cookies.txt')
@@ -357,6 +357,21 @@ def _diag(msg, html):
     return msg + ': «' + _texto(html)[:200] + '»'
 
 
+def _controles(html):
+    """Sufijos de name/id de los controles de formulario presentes (diagnóstico del diálogo real)."""
+    vis = []
+    for m in re.finditer(r'<(?:input|select|button|textarea)\b[^>]*>', html, re.I):
+        t = m.group(0)
+        n = re.search(r'\b(?:name|id)="([^"]*)"', t)
+        if not n:
+            continue
+        ty = re.search(r'\btype="([^"]*)"', t)
+        x = htmlmod.unescape(n.group(1)).split('$')[-1] + (f'[{ty.group(1)}]' if ty else '')
+        if x not in vis:
+            vis.append(x)
+    return ', '.join(vis)[:420]
+
+
 def resultado_cita(html):
     """Interpreta la página tras el último «Aceptar». Devuelve el mensaje si fue bien; lanza Fallo si no."""
     if pide_login(html):
@@ -380,19 +395,20 @@ def establecer_cita(p, html, pagina, c):
     b = control(html, 'BtnPreguntaSi')                                  # 3) «¿Se puede citar?» → Sí (si lo pregunta)
     if b:
         html = postback(p, pagina, html, boton=(b, 'Sí'))
-    ddl = control(html, 'DDLEstablecerCitaAccion') or control(html, 'DDLEstablecerCitaAcci')
-    acep = control(html, 'BtnEstablecerCitaAceptar')
-    if not acep:
-        raise Fallo(_diag('No aparece el paso de acción de «Establecer Cita»', html))
-    extra = {ddl: '1'} if ddl else {}                                   # 4) «Introducir fecha y hora» (=1) + Aceptar
-    html = postback(p, pagina, html, extra=extra, boton=(acep, 'Aceptar'))
-    fecha = control(html, 'TxtEstablecerCita1Fecha')
+    # 4) Paso de acción SOLO si el formulario de fecha aún no está presente: si ya está, pulsar «Aceptar» aquí
+    #    lo enviaría vacío y ONRED rebota al menú (era el fallo de v12).
+    if not control(html, 'TxtEstablecerCita1Fecha'):
+        ddl = control(html, 'DDLEstablecerCitaAccion') or control(html, 'DDLEstablecerCitaAcci')
+        acep = control(html, 'BtnEstablecerCitaAceptar')
+        if ddl and acep:
+            html = postback(p, pagina, html, extra={ddl: '1'}, boton=(acep, 'Aceptar'))
+    fecha = control(html, 'TxtEstablecerCita1Fecha')                    # 5) formulario fecha + franja + comentario + Aceptar
     desde = control(html, 'DDLHoraDesde1')
     hasta = control(html, 'DDLHoraHasta1')
     com = control(html, 'TxtEstablecerCita1Comentario')
     acep = control(html, 'BtnEstablecerCitaAceptar')
     if not (fecha and desde and acep):
-        raise Fallo(_diag('No aparece el formulario de fecha/hora de «Establecer Cita»', html))
+        raise Fallo(f'No aparece el formulario de fecha/hora de «Establecer Cita». Controles del diálogo: [{_controles(html)}] · Texto: «{_texto(html)[:140]}»')
     extra = {fecha: c['fecha'], desde: valor_hora(html, desde, c['desde'])}   # 5) fecha + franja + comentario + Aceptar
     if hasta:
         extra[hasta] = valor_hora(html, hasta, c['hasta'])
