@@ -158,11 +158,17 @@ Deno.serve(async (req) => {
   }
   const sql = postgres(Deno.env.get('SUPABASE_DB_URL')!, { max: 1, prepare: false });
   const resumen: Record<string, unknown>[] = [];
+  // Disparo "y olvídate" (cron): responde ya y sigue en segundo plano para no retener el worker de pg_net.
+  // deno-lint-ignore no-explicit-any
+  const er = (globalThis as any).EdgeRuntime;
+  const fondo = (p: Promise<unknown>, etq: string) => { if (er && typeof er.waitUntil === 'function') { er.waitUntil(p.catch((e) => console.error(etq, e))); return true; } return false; };
   if (url.searchParams.get('abiertos') === '1') {
-    try { await revisarAbiertos(sql, resumen); } finally { await sql.end(); }
-    console.log('importes abiertos', JSON.stringify(resumen));
+    const tarea = (async () => { try { await revisarAbiertos(sql, resumen); } finally { await sql.end(); } console.log('importes abiertos', JSON.stringify(resumen)); })();
+    if (fondo(tarea, 'importes abiertos bg')) return new Response(JSON.stringify({ ok: true, encolado: true }), { headers: { 'Content-Type': 'application/json' } });
+    await tarea;
     return new Response(JSON.stringify({ abiertos: true, resultados: resumen }), { headers: { 'Content-Type': 'application/json' } });
   }
+  const tareaMain = (async () => {
   try {
     const filas = await sql`
       select f.id, f.importe, f.importe_origen, p.numero_servicio, p.sigma_cuenta from public.facturacion f join public.partes p on p.id = f.parte_id
@@ -204,5 +210,8 @@ Deno.serve(async (req) => {
     }
   } finally { await sql.end(); }
   console.log('importes', JSON.stringify(resumen));
+  })();
+  if (fondo(tareaMain, 'importes bg')) return new Response(JSON.stringify({ ok: true, encolado: true }), { headers: { 'Content-Type': 'application/json' } });
+  await tareaMain;
   return new Response(JSON.stringify({ resultados: resumen }), { headers: { 'Content-Type': 'application/json' } });
 });

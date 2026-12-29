@@ -1853,6 +1853,7 @@ Deno.serve(async (req) => {
     }
   }
 
+  const trabajo = async () => {
   for (const c of CUENTAS) {
     if (solo && solo !== c.id) continue;
     const usuario = Deno.env.get(`SIGMA_${c.id}_USUARIO`);
@@ -1913,5 +1914,14 @@ Deno.serve(async (req) => {
       }
     }
   }
+  };
+  // Disparo "y olvídate" (cron / enviar): responde ya y sigue el trabajo en segundo plano para no retener el worker de pg_net.
+  // deno-lint-ignore no-explicit-any
+  const er = (globalThis as any).EdgeRuntime;
+  if (!prueba && er && typeof er.waitUntil === 'function') {
+    er.waitUntil(trabajo());
+    return new Response(JSON.stringify({ ok: true, encolado: true }), { headers: { 'Content-Type': 'application/json' } });
+  }
+  await trabajo();
   return new Response(JSON.stringify({ prueba, resultados }), { headers: { 'Content-Type': 'application/json' } });
 });

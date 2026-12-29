@@ -106,11 +106,15 @@ async function carretera(a: Lugar, b: Lugar): Promise<number> {
 Deno.serve(async (req) => {
   INICIO = Date.now();
   const sql = postgres(Deno.env.get('SUPABASE_DB_URL')!, { max: 1, prepare: false });
+  const prueba = new URL(req.url).searchParams.get('prueba') === '1';
   try {
     const [s] = await sql`select valor from privado.ajustes where clave = 'notif_secreto'`;
-    if (!s?.valor || req.headers.get('x-kubel-secreto') !== s.valor) return new Response('no', { status: 401 });
-    const prueba = new URL(req.url).searchParams.get('prueba') === '1';
-
+    if (!s?.valor || req.headers.get('x-kubel-secreto') !== s.valor) { await sql.end(); return new Response('no', { status: 401 }); }
+  } catch { await sql.end(); return new Response('no', { status: 401 }); }
+  // deno-lint-ignore no-explicit-any
+  const er = (globalThis as any).EdgeRuntime;
+  const correr = async (): Promise<Response> => {
+  try {
     const pend = await sql`select operario_id, fecha::text as fecha, (extract(epoch from marcado_en) * 1000000)::bigint::text as marca from km_pendientes order by fecha desc limit ${MAX_DIAS}`;
     if (!pend.length) return new Response(JSON.stringify({ dias: 0 }), { headers: { 'Content-Type': 'application/json' } });
 
@@ -217,4 +221,11 @@ Deno.serve(async (req) => {
   } finally {
     await sql.end();
   }
+  };
+  // Disparo "y olvídate" (cron): responde ya y calcula en segundo plano para no retener el worker de pg_net.
+  if (!prueba && er && typeof er.waitUntil === 'function') {
+    er.waitUntil(correr().catch((e) => console.error('km bg', e)));
+    return new Response(JSON.stringify({ ok: true, encolado: true }), { headers: { 'Content-Type': 'application/json' } });
+  }
+  return await correr();
 });

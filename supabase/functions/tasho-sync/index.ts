@@ -495,18 +495,29 @@ Deno.serve(async (req) => {
       const d = Number(q.get('desde') || 0);
       return json({ ok: true, fn, bytes: r.bytes, texto: texto(r.html).slice(0, Number(q.get('max') || 4000)), html: q.get('html') === '1' ? r.html.slice(d, d + 20000) : undefined });
     }
-    const lect = await leerTodo(ses, Math.min(Math.max(Number(q.get('dias') || 120), 7), 400));
     if (q.get('prueba') === '1') {
+      const lect = await leerTodo(ses, Math.min(Math.max(Number(q.get('dias') || 120), 7), 400));
       const servicios = agrupar([...lect.noInf, ...lect.pend]);
       return json({ ok: true, prueba: true, totalN: lect.totalN, leidosN: lect.noInf.length, leidosPend: lect.pend.length, trabajos: lect.trabajos.length,
         servicios: servicios.map((x) => ({ ...x, mensajes: x.mensajes.length, ultimo_mensaje: x.mensajes[0], datos: undefined })).slice(0, Number(q.get('n') || 60)),
         trabajos_ej: lect.trabajos.slice(0, 5), trabajos_total_portal: lect.totalesPortal,
         trabajos_total_leido: { noFacturado: lect.trabajos.filter((t) => !t.facturado).reduce((a, t) => a + (t.total ?? 0), 0), facturado: lect.trabajos.filter((t) => t.facturado).reduce((a, t) => a + (t.total ?? 0), 0) }, segundos: Math.round((Date.now() - inicio) / 1000) });
     }
-    const resumen = await volcar(ses, lect, inicio);
-    resumen.segundos = Math.round((Date.now() - inicio) / 1000);
-    await registrar(true, resumen, undefined, inicioD);
-    return json({ ok: true, ...resumen });
+    // Disparo "y olvídate" (cron / comprobar): responde ya y vuelca en segundo plano para no retener el worker de pg_net.
+    const tarea = (async () => {
+      const lect = await leerTodo(ses, Math.min(Math.max(Number(q.get('dias') || 120), 7), 400));
+      const resumen = await volcar(ses, lect, inicio);
+      resumen.segundos = Math.round((Date.now() - inicio) / 1000);
+      await registrar(true, resumen, undefined, inicioD);
+    })();
+    // deno-lint-ignore no-explicit-any
+    const er = (globalThis as any).EdgeRuntime;
+    if (er && typeof er.waitUntil === 'function') {
+      er.waitUntil(tarea.catch(async (e) => { try { await registrar(false, { pasos: ses.pasos.slice(-12) }, (e as Error).message, inicioD); } catch { /* nada */ } console.error('tasho bg', e); }));
+      return json({ ok: true, encolado: true });
+    }
+    await tarea;
+    return json({ ok: true });
   } catch (e) {
     const msg = (e as Error).message;
     try { await registrar(false, { pasos: ses.pasos.slice(-12) }, msg, inicioD); } catch { /* nada */ }

@@ -816,6 +816,13 @@ Deno.serve(async (req) => {
         tabla: i >= 0 ? sin.slice(i, i + 6000) : sin.slice(0, 6000) });
     }
     const admin = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, { auth: { persistSession: false } });
+    // Disparo "y olvídate" (cron / aprobar): responde ya y sube en segundo plano para no retener el worker de pg_net.
+    // deno-lint-ignore no-explicit-any
+    const er = (globalThis as any).EdgeRuntime;
+    if (er && typeof er.waitUntil === 'function') {
+      er.waitUntil(procesar(admin, s).catch((e) => console.error('sigma-fotos bg', e)));
+      return json({ ok: true, encolado: true });
+    }
     return json(await procesar(admin, s));
   } catch (err) {
     console.error('sigma-fotos', err);

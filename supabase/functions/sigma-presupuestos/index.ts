@@ -295,6 +295,7 @@ Deno.serve(async (req) => {
   const admin = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, { auth: { persistSession: false } });
   const { data: cia } = await admin.from('companias').select('id').eq('nombre', 'SIGMA').single();
   const resultados: Resumen[] = [];
+  const trabajo = async () => {
   for (const c of CUENTAS) {
     if (solo && solo !== c.id) continue;
     const r: Resumen = { cuenta: c.id, ok: false, servicios: 0, leidos: 0, guardados: 0, fallidos: [], estados: {}, cambios: [] };
@@ -310,5 +311,14 @@ Deno.serve(async (req) => {
     resultados.push(r);
   }
   console.log('presupuestos', JSON.stringify(resultados.map((x) => ({ cuenta: x.cuenta, ok: x.ok, servicios: x.servicios, leidos: x.leidos, guardados: x.guardados, fallidos: x.fallidos.length, estados: x.estados, cambios: x.cambios.length, cortado: x.cortado, error: x.error }))));
+  };
+  // Disparo "y olvídate" (cron): responde ya y sigue en segundo plano para no retener el worker de pg_net.
+  // deno-lint-ignore no-explicit-any
+  const er = (globalThis as any).EdgeRuntime;
+  if (!prueba && er && typeof er.waitUntil === 'function') {
+    er.waitUntil(trabajo());
+    return new Response(JSON.stringify({ ok: true, encolado: true }), { headers: { 'Content-Type': 'application/json' } });
+  }
+  await trabajo();
   return new Response(JSON.stringify({ prueba, resultados }), { headers: { 'Content-Type': 'application/json' } });
 });
