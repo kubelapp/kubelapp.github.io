@@ -155,7 +155,8 @@
 
 <script>
 /* =====================================================================
-   KUBEL Operario v3.0 — web app (iPhone: añadir a inicio · Android: APK)
+   KUBEL Operario v3.1 — web app (iPhone: añadir a inicio · Android: APK)
+   v3.1: el operario ya NO ve la descripción del siniestro que crea el seguro (el campo «Descripción del trabajo» se ha quitado de la ficha y del listado). Solo quedan visibles las «Notas de la oficina» (la nota de la asignación y la del servicio); en la tarjeta del listado el adelanto de texto es ahora esa nota de oficina.
    v3.0: firma del cliente obligatoria en los servicios de SIGMA. En la pantalla del servicio aparece el recuadro «Firma del cliente»; hasta recogerla, el botón «Hacer informe y fotos» queda bloqueado. La firma se guarda vectorial (trazos) en la asignación y se sube sola si no hay cobertura, como los informes. Solo afecta a SIGMA; el resto de compañías no cambian.
    v2.9: subida de informes más robusta. Si la oficina cambió o quitó el servicio mientras el operario tenía el informe abierto, el guardado fallaba (RLS/clave foránea) y la app reintentaba en bucle con un error técnico, dejando la foto subida pero el informe sin guardar. Ahora ese fallo se detecta como definitivo: deja de reintentar, avisa con un mensaje claro («la oficina cambió el servicio; avísales») y ofrece botón «Reintentar» por si lo vuelven a asignar. El informe y las fotos no se pierden del móvil.
    v2.8: GPS «Cómo llegar» arreglado: limpia la dirección del portal (quita piso/puerta/escalera/garaje/trastero que venían pegados al número, arregla acentos mal codificados, deshace el CP duplicado en la población) y ancla la búsqueda al CP + municipio + España, para que no mande a una calle con el mismo nombre en otra ciudad.
@@ -452,7 +453,7 @@ async function cargarDia(lunes) {
           <div class="etiquetas"><span class="et ${a.estado}">${EST[a.estado]}</span>${p.urgente ? '<span class="et urg">URGENTE</span>' : ''}${a.tipo === 'repaso' ? '<span class="et repaso">Repaso</span>' : ''}${pendSubir.has(a.id) ? '<span class="et repaso">⏳ Informe sin subir</span>' : ''}</div>
           <div class="dir">${esc(dirCompleta(p))}</div>
           <div class="meta">${esc([p.numero_servicio, p.gremio, p.aseguradora].filter(Boolean).join(' · '))}</div>
-          ${p.descripcion ? `<div class="desc">${esc(p.descripcion)}</div>` : ''}
+          ${(a.notas || p.notas_oficina) ? `<div class="desc">${esc(a.notas || p.notas_oficina)}</div>` : ''}
         </div></div>`;
     }).join('')}`;
 }
@@ -511,7 +512,6 @@ async function pintarParte() {
       <div class="seccion"><h4>Cliente</h4><div class="grande">${esc(p.asegurado || 'Sin nombre')}</div>
         ${tels.length ? tels.map((t) => `<a class="tel" href="tel:${esc(String(t.n).replace(/\D/g, ''))}"><span>📞&nbsp; ${esc(t.n)}${t.d ? `<br><small class="suave">${esc(t.d)}</small>` : ''}</span><span>Llamar</span></a>`).join('') : '<div class="suave">Sin teléfono</div>'}</div>
       ${p.aseguradora || p.poliza ? `<div class="seccion"><h4>Seguro</h4>${p.aseguradora ? `<div class="grande">${esc(p.aseguradora)}</div>` : ''}${p.poliza ? `<div class="suave">Póliza: ${esc(p.poliza)}</div>` : ''}</div>` : ''}
-      ${p.descripcion ? `<div class="seccion"><h4>Descripción del trabajo</h4><div class="pre">${esc(p.descripcion)}</div></div>` : ''}
       ${a.notas || p.notas_oficina ? `<div class="seccion"><h4>Notas de la oficina</h4>${a.notas ? `<div class="pre">${esc(a.notas)}</div>` : ''}${p.notas_oficina ? `<div class="pre" style="${a.notas ? 'margin-top:8px' : ''}">${esc(p.notas_oficina)}</div>` : ''}</div>` : ''}
       <div id="fotos-oficina"></div>
       ${sigma ? `<div class="seccion" id="sec-firma"><h4>Firma del cliente</h4>
