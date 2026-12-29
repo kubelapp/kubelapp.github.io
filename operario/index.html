@@ -155,7 +155,8 @@
 
 <script>
 /* =====================================================================
-   KUBEL Operario v3.1 — web app (iPhone: añadir a inicio · Android: APK)
+   KUBEL Operario v3.2 — web app (iPhone: añadir a inicio · Android: APK)
+   v3.2: quitado el botón «Abrir ruta» del listado del día (no se usaba). El resto igual; «Cómo llegar» de cada servicio sigue funcionando.
    v3.1: el operario ya NO ve la descripción del siniestro que crea el seguro (el campo «Descripción del trabajo» se ha quitado de la ficha y del listado). Solo quedan visibles las «Notas de la oficina» (la nota de la asignación y la del servicio); en la tarjeta del listado el adelanto de texto es ahora esa nota de oficina.
    v3.0: firma del cliente obligatoria en los servicios de SIGMA. En la pantalla del servicio aparece el recuadro «Firma del cliente»; hasta recogerla, el botón «Hacer informe y fotos» queda bloqueado. La firma se guarda vectorial (trazos) en la asignación y se sube sola si no hay cobertura, como los informes. Solo afecta a SIGMA; el resto de compañías no cambian.
    v2.9: subida de informes más robusta. Si la oficina cambió o quitó el servicio mientras el operario tenía el informe abierto, el guardado fallaba (RLS/clave foránea) y la app reintentaba en bucle con un error técnico, dejando la foto subida pero el informe sin guardar. Ahora ese fallo se detecta como definitivo: deja de reintentar, avisa con un mensaje claro («la oficina cambió el servicio; avísales») y ofrece botón «Reintentar» por si lo vuelven a asignar. El informe y las fotos no se pierden del móvil.
@@ -440,11 +441,9 @@ async function cargarDia(lunes) {
   const pendSubir = new Set((await colaMia()).map((x) => x.asignacion_id));
   if (estado.pantalla !== 'dia' || f !== estado.fecha || !$('#lista')) return;
   if (!listaDia.length) { cont.innerHTML = '<div class="vacio"><b>Sin servicios este día</b>Cuando la oficina te asigne algo aparecerá aquí solo.</div>'; return; }
-  const pend = listaDia.filter((a) => a.estado === 'pendiente');
   const hechos = listaDia.filter((a) => a.estado === 'hecho').length;
   cont.innerHTML = `
     <div class="resumen">${listaDia.length} ${listaDia.length === 1 ? 'servicio' : 'servicios'} · ${hechos} hecho${hechos === 1 ? '' : 's'}</div>
-    ${pend.length ? `<button class="boton acento" style="margin-bottom:14px" onclick="abrirRuta()">🗺&nbsp; Abrir ruta (${pend.length} parada${pend.length === 1 ? '' : 's'})</button>` : ''}
     ${listaDia.map((a, i) => {
       const p = a.parte, term = a.estado === 'hecho' || a.estado === 'no_realizado';
       return `<div class="tarjeta ${term ? 'terminada' : ''}" onclick="abrirParte(${i})">
@@ -460,14 +459,6 @@ async function cargarDia(lunes) {
 function abrirParte(i) { ir('parte', listaDia[i]); }
 
 function abrirMapa(url) { window.open(url, '_blank', 'noopener'); }
-function abrirRuta() {
-  let dirs = listaDia.filter((a) => a.estado === 'pendiente').map((a) => destinoNav(a.parte));
-  if (!dirs.length) return;
-  if (dirs.length > 10) { aviso('Google Maps admite 10 paradas: se abren las 10 primeras'); dirs = dirs.slice(0, 10); }
-  let url = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(dirs[dirs.length - 1])}&travelmode=driving`;
-  if (dirs.length > 1) url += `&waypoints=${encodeURIComponent(dirs.slice(0, -1).join('|'))}`;
-  abrirMapa(url);
-}
 
 // ---------- Ficha del parte ----------
 // Teléfonos para llamar, detallados por persona (v2.7): SIGMA, ONRED «Personas Relacionadas», casillas y los escritos sueltos en los comentarios
