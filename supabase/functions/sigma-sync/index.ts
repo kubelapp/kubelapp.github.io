@@ -11,6 +11,8 @@
 //   avisa de posible penalización. El robot lo comprueba en la ficha y lo da por bueno; NO reenvía (eso daba "aplazada hoy").
 // v41 (29/12/2026): la saturación del portal (50x) COMPROBADA sin guardar ya NO queda como «error» en la bandeja: se reencola
 //   y la cola la reintenta sola hasta 5 veces (clase Saturado). Solo si sigue fallando tras 5 intentos pasa a error.
+//   Además, aprobar una Confirmación COMPLETA que aún no está hecha en el portal ya NO deja «error»: vuelve a borrador en
+//   silencio (clase CompletaPendiente); la completa se gestiona en la ficha (✅ Pasos SIGMA · Confirmación), no en la bandeja.
 // Marca los servicios con el Repaso BLOQUEADO por "Documento de Iva pendiente de Validar" (partes.sigma_iva_pendiente):
 // lo comprueba en el portal (~20 servicios por cuenta y pasada) y al fallar un Repaso. La oficina no puede hacer Repaso
 // de esos servicios; en su lugar envía un mensaje a tramitación (envío tipo 'tramitacion' → pestaña Su Gestor/Tramitador).
@@ -543,6 +545,8 @@ const esperar = (ms: number) => new Promise((r) => setTimeout(r, ms));
 class Dudoso extends Error {}
 // Portal saturado (50x) y COMPROBADO que no se guardó nada: no es un error accionable, se reintenta solo (la cola, cada 2 min)
 class Saturado extends Error {}
+// Confirmación COMPLETA aprobada pero aún no hecha en el portal: no es un error, se gestiona en Pasos SIGMA → vuelve a borrador
+class CompletaPendiente extends Error {}
 // El portal bloquea el Repaso porque el documento de IVA está pendiente de validar por SIGMA
 class IvaPendiente extends Error {}
 // Informar citas: el portal no tiene ninguna cita pendiente (ya informada o retirada en SIGMA) → no es un error
@@ -1007,7 +1011,7 @@ async function enviarConfirmacion(s: Sesion, e: Envio): Promise<string> {
   if (est.estado === 'no_aplica') throw new Error(`El portal no deja confirmar ahora: ${est.motivo}`);
   if (est.estado === 'completa') {
     if (e.confir_datos?.kubel) return await confirmarCompleta(ut, n, e); // v32: hecha desde «Pasos SIGMA» de KUBEL
-    throw new Error('Confirmación completa: aún no está hecha en el portal. Hazla en la pestaña Confirmación y vuelve a aprobar');
+    throw new CompletaPendiente('Confirmación completa: se hace en la ficha (✅ Pasos SIGMA · Confirmación), no en esta bandeja');
   }
   // Variante rápida
   const cuerpo: Record<string, unknown> = { infoConfirmation: '', reparation: n };
@@ -1312,6 +1316,12 @@ async function procesarEnvios(admin: SupabaseClient, cuenta: string, nombre: str
       if ((err instanceof SinConfirmar || err instanceof BloqueadoPorEstado) && e.tipo === 'repaso') {
         await admin.from('sigma_envios').update({ estado: 'descartado', resultado: (err as Error).message }).eq('id', e.id);
         await admin.from('partes').update({ sigma_ficha_en: null }).eq('id', e.parte_id);
+        continue;
+      }
+      // Confirmación completa aprobada sin estar hecha en el portal: NO es un error. Vuelve a borrador en silencio
+      // (su sitio es ✅ Pasos SIGMA · Confirmación; en la bandeja ni se ve). Así aprobarla por error nunca deja «error».
+      if (err instanceof CompletaPendiente) {
+        await admin.from('sigma_envios').update({ estado: 'borrador', resultado: null }).eq('id', e.id);
         continue;
       }
       // Portal saturado y comprobado que no se guardó nada: no es un error accionable. Se reencola (la cola lo reintenta
