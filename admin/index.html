@@ -792,7 +792,7 @@ function modalLinea(id) {
     <label>Dirección</label><input id="l-dir" value="${esc(x.direccion || '')}">
     <div class="dos"><div><label>Provincia</label><select id="l-prov">${['', 'VALLADOLID', 'PALENCIA'].map((p) => `<option ${p === (x.provincia || '') ? 'selected' : ''}>${p}</option>`).join('')}</select></div>
       <div><label>Operario</label><input id="l-op" list="l-ops" value="${esc(x.operario || '')}"><datalist id="l-ops">${ops.map((o) => `<option value="${esc(o)}">`).join('')}</datalist></div></div>
-    <div class="dos"><div><label>Compañía</label><input id="l-cia" list="l-cias" value="${esc(x.compania || '')}" ${x.compania === 'CONTADO' ? 'disabled' : ''}><datalist id="l-cias">${cias.map((o) => `<option value="${esc(o)}">`).join('')}</datalist></div>
+    <div class="dos"><div><label>Compañía</label><input id="l-cia" list="l-cias" value="${esc(x.compania || '')}"><datalist id="l-cias">${cias.map((o) => `<option value="${esc(o)}">`).join('')}</datalist></div>
       <div><label>Gasto real</label><input id="l-gasto" inputmode="decimal" value="${x.gasto_real == null ? '' : String(x.gasto_real).replace('.', ',')}"></div></div>
     <div class="dos"><div><label>Importe sin IVA</label><input id="l-base" inputmode="decimal" value="${x.importe == null ? '' : String(x.importe).replace('.', ',')}"></div>
       <div><label>Con IVA (21 %)</label><input id="l-total" inputmode="decimal" value="${x.importe == null ? '' : numTxt(r2(Number(x.importe) * IVA))}"></div></div>
@@ -800,14 +800,14 @@ function modalLinea(id) {
     <label>Factura</label><input id="l-fac" value="${esc(x.factura || '')}">
     <label>Comentario</label><input id="l-com" value="${esc(x.comentario || '')}">
     <div class="check"><input type="checkbox" id="l-liq" ${x.liquidado ? 'checked' : ''}><span>LIQUIDADO</span></div>
-    <div class="check"><input type="checkbox" id="l-contado" ${x.compania === 'CONTADO' ? 'checked' : ''} onchange="marcarContado(this.checked)"><span>Contado (cobro directo del cliente) · fija la compañía en CONTADO</span></div>
+    <div class="check"><input type="checkbox" id="l-contado" ${x.servicio === 'CONTADO' || x.compania === 'CONTADO' ? 'checked' : ''} onchange="marcarContado(this.checked)"><span>Contado (cobro directo del cliente) · pone el servicio en CONTADO; la compañía la eliges tú (CONTADO si la dejas vacía)</span></div>
     ${x.factura_importe != null ? `<p class="sub">Importe en la factura de compañía: <b>${eur(x.factura_importe)}</b></p>` : ''}
     <div id="m-error" class="error"></div>
     <div class="acciones">${id ? `<button class="sec" style="border-color:var(--peligro);color:var(--peligro);margin-right:auto" onclick="borrarLinea('${id}')">Borrar</button>` : ''}
       <button onclick="guardarLinea(${id ? `'${id}'` : ''})">${id ? 'Guardar' : 'Añadir'}</button></div>`);
   enlazarIva('l');
 }
-function marcarContado(c) { const cia = $('#l-cia'); if (c) { cia.value = 'CONTADO'; cia.disabled = true; } else { cia.disabled = false; } }
+function marcarContado(c) { if (!c) return; const s = $('#l-serv'); if (!s.value.trim()) s.value = 'CONTADO'; const cia = $('#l-cia'); const v = cia.value.trim().toUpperCase(); if (!v || v === 'SIGMA') cia.value = 'CONTADO'; }
 async function guardarLinea(id) {
   const impo = leerImportes('l'); const gasto = $('#l-gasto').value.trim();
   if (impo.error) return ($('#m-error').textContent = impo.error);
@@ -816,7 +816,7 @@ async function guardarLinea(id) {
   const d = {
     fecha: $('#l-fecha').value || null, servicio: serv || (contado ? 'CONTADO' : ''), direccion: $('#l-dir').value.trim().toUpperCase() || null,
     provincia: $('#l-prov').value || null, operario: $('#l-op').value.trim().toUpperCase() || null,
-    compania: contado ? 'CONTADO' : ($('#l-cia').value.trim().toUpperCase() || null),
+    compania: $('#l-cia').value.trim().toUpperCase() || (contado ? 'CONTADO' : null),
     importe: impo.base, gasto_real: gasto ? aNum(gasto) : null, factura: $('#l-fac').value.trim() || null,
     comentario: $('#l-com').value.trim() || null, liquidado: $('#l-liq').checked,
   };
