@@ -368,6 +368,17 @@ function resumenClasi(ex: Expediente) {
     falta_mantenimiento: !!ex.FaltaMantenimiento, stop: !!ex.StopConfirmacion, segunda_vivienda: !!ex.SegundaVivienda,
   };
 }
+// SIGMA cuela caracteres de control en algunos textos del clasificador (p. ej. las etiquetas de videoperitación de RGA
+// empiezan con \u0000 o \u0004). PostgreSQL NO admite el carácter NUL en jsonb/text («null character not permitted»), así
+// que al guardar sigma_confir el UPDATE se rechazaba en silencio y «Leer de SIGMA» se quedaba releyendo en bucle sin
+// avanzar. Se limpian todos los controles C0 salvo tab/salto/retorno antes de guardar.
+// deno-lint-ignore no-explicit-any
+function sinControles<T>(x: T): T {
+  if (typeof x === 'string') return x.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '') as unknown as T;
+  if (Array.isArray(x)) return x.map(sinControles) as unknown as T;
+  if (x && typeof x === 'object') { const o: Record<string, unknown> = {}; for (const k in x as Record<string, unknown>) o[k] = sinControles((x as Record<string, unknown>)[k]); return o as T; }
+  return x;
+}
 async function leerConfirmacion(ut: string, n: string): Promise<Record<string, unknown>> {
   const ini = await fnolApi(ut, 'fnol-initial-data', { reparation: n });
   const leerFt = async () => { try { const f = await fnolApi(ut, 'fasttrack-initial-data', { reparation: n }); return f?.success ? f.data : null; } catch { return null; } };
@@ -568,9 +579,12 @@ async function procesar(admin: SupabaseClient, secreto: string) {
         r = await leerConfirmacion(utNuevo, p.numero_servicio);
       }
     } catch (err) { r = { estado: 'error', error: (err as Error).message }; }
-    const upd: Record<string, unknown> = { sigma_confir: { ...r, leido: ahora() }, sigma_confir_en: ahora(), sigma_confir_pedir: null };
+    const upd: Record<string, unknown> = { sigma_confir: sinControles({ ...r, leido: ahora() }), sigma_confir_en: ahora(), sigma_confir_pedir: null };
     if (r!.estado === 'confirmado' && !p.sigma_confirmado_en) upd.sigma_confirmado_en = ahora();
-    await admin.from('partes').update(upd).eq('id', p.id);
+    const { error: eUpd } = await admin.from('partes').update(upd).eq('id', p.id);
+    if (eUpd) { // si aun saneado no se puede guardar, no dejarlo releyendo en bucle: registrar el motivo y limpiar la petición
+      await admin.from('partes').update({ sigma_confir: { estado: 'error', error: 'No se pudo guardar la lectura de SIGMA: ' + eUpd.message, leido: ahora() }, sigma_confir_en: ahora(), sigma_confir_pedir: null }).eq('id', p.id);
+    }
     leidos++;
   }
 
