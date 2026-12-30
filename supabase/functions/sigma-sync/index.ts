@@ -1338,8 +1338,13 @@ async function procesarEnvios(admin: SupabaseClient, cuenta: string, nombre: str
         : e.tipo === 'confirmacion' ? await enviarConfirmacion(s!, e) : e.tipo === 'altas' ? await enviarAltas(s!, e) : await enviarInformarCita(s!, e);
       // Al confirmar, pide releer las altas/dormidas: tras la confirmación el portal puede pedir gestionarlas (dormidas)
       if (e.tipo === 'confirmacion') await admin.from('partes').update({ sigma_confirmado_en: new Date().toISOString(), sigma_altas_pedir: new Date().toISOString() }).eq('id', e.parte_id);
-      // Tras una acción de altas/dormidas, relee el estado del paso 4 para que la oficina vea el resultado
-      if (e.tipo === 'altas') await admin.from('partes').update({ sigma_altas_pedir: new Date().toISOString() }).eq('id', e.parte_id);
+      // Tras una acción de altas/dormidas, relee el estado del paso 4 para que la oficina vea el resultado SIN esperar a la
+      // pasada de 15 min: marca la relectura y dispara el robot de lecturas (sigma-fotos) al instante (fire-and-forget).
+      if (e.tipo === 'altas') {
+        await admin.from('partes').update({ sigma_altas_pedir: new Date().toISOString() }).eq('id', e.parte_id);
+        try { await fetch(`${Deno.env.get('SUPABASE_URL')}/functions/v1/sigma-fotos`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-kubel-secreto': secretoAvisos }, body: '{}' }); }
+        catch (err) { console.error('relectura altas', (err as Error).message); }
+      }
       if (e.tipo === 'repaso') await admin.from('partes').update({ sigma_iva_pendiente: null, sigma_iva_revisado_en: new Date().toISOString(), sigma_pide_contacto: false }).eq('id', e.parte_id);
       await admin.from('sigma_envios').update({ estado: 'enviado', resultado: r, enviado_en: new Date().toISOString(), intentos: 1 }).eq('id', e.id);
       await admin.from('partes').update({ sigma_ficha_en: null }).eq('id', e.parte_id); // releer la ficha en la próxima pasada
