@@ -3800,7 +3800,7 @@ async function preguntarPosibleContado(parteId, seguir) {
     <h3>¿Añadir como posible contado?</h3>
     <p style="color:var(--suave);font-size:13px;margin:-4px 0 12px">${esc(p?.numero_servicio || '')}${dir ? ' · ' + esc(dir) : ''}${gremio ? ' · ' + esc(gremio) : ''}</p>
     <label>Comentario informativo <small style="color:var(--suave);font-weight:400">(opcional)</small></label>
-    <textarea id="pc-com" placeholder="Ej.: el cliente paga en mano, posible trabajo fuera de cobertura…"></textarea>
+    <textarea id="pc-com" placeholder="Describe el motivo de porqué es un posible contado."></textarea>
     <div class="acciones" style="margin-top:10px"><button class="sec" onclick="finContado()">No</button><span class="esp"></span><button onclick="anadirPosibleContado('${parteId}')">Sí, añadir a posibles contados</button></div>`);
   setTimeout(() => $('#pc-com')?.focus(), 50);
 }
