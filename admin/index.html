@@ -343,7 +343,7 @@
       <select id="bf-mes" onchange="pintarBalance()" title="Mes"></select>
     </div>
     <div id="bal-cont"><p class="suave">Cargando…</p></div>
-    <p class="nota-est">Cuentas del mes: coteja las <b>facturas de ingresos</b> emitidas (por su fecha de factura; base e IVA reales) con las <b>facturas de gastos</b> confirmadas del mes. Los servicios liquidados sin factura subida <b>no cuentan</b> aquí. El «Previsto» y el tipo de cada categoría se ponen en Gastos → ⚙ Categorías. IVA a pagar: IVA repercutido de las facturas − IVA soportado de los gastos; el dato oficial es el de la gestoría.</p>
+    <p class="nota-est">Cuentas del mes: coteja las <b>facturas de ingresos</b> emitidas (por su fecha de factura; base e IVA reales) con las <b>facturas de gastos</b> confirmadas del mes. Los servicios liquidados sin factura subida <b>no cuentan</b> aquí, salvo <b>CONTADO</b> y <b>YAVOI</b> (cobro a mano, sin factura PDF): sus líneas sí cuentan como ingreso real, con el IVA estimado al 21 %. El «Previsto» y el tipo de cada categoría se ponen en Gastos → ⚙ Categorías. IVA a pagar: IVA repercutido de las facturas − IVA soportado de los gastos; el dato oficial es el de la gestoría.</p>
   </main>
 
   <main id="p-estadisticas" class="pagina ancha oculto">
@@ -678,6 +678,8 @@ const FILTROS = {
 const SIN_CIERRE = 'Sin registrar';
 // Compañías activas en Facturación: salen siempre en el filtro y en «+ Añadir línea», aunque aún no tengan líneas
 const CIAS_FAC = ['SIGMA', 'TASHO', 'ONRED', 'HOMESERVE', 'YAVOI'];
+// Compañías de cobro a mano (sin factura/liquidación PDF): sus líneas de facturación cuentan como ingreso real en el balance.
+const CIAS_MANUAL = ['CONTADO', 'YAVOI'];
 const txtCierre = (x) => x.cerrado_por ? `${esc(x.cerrado_por)}${x.cerrado_en ? ` <span class="cierre">${new Date(x.cerrado_en).toLocaleDateString('es-ES', { day: '2-digit', month: '2-digit', year: '2-digit' })}</span>` : ''}` : '<span class="cierre">—</span>';
 function valoresFiltro() {
   return { op: $('#ff-op').value, cia: $('#ff-cia').value, est: $('#ff-est').value, cie: $('#ff-cie').value, mes: $('#ff-mes').value, dia: $('#ff-dia').value };
@@ -2236,6 +2238,7 @@ function pintarBalance() {
   const mm = new Map();
   gastos.filter((x) => !gBorr(x)).forEach((x) => { const k = x.fecha.slice(0, 7); mm.set(k, (mm.get(k) || 0) + 1); });
   facturas.forEach((x) => { const k = x.fecha ? x.fecha.slice(0, 7) : ''; if (k) mm.set(k, (mm.get(k) || 0) + 1); });
+  filas.forEach((x) => { if (CIAS_MANUAL.includes((x.compania || '').toUpperCase()) && +x.importe > 0 && x.fecha) { const k = x.fecha.slice(0, 7); mm.set(k, (mm.get(k) || 0) + 1); } });
   const hoyM = hoyISO().slice(0, 7); if (!mm.has(hoyM)) mm.set(hoyM, 0);
   let mes = sel.value;
   if (!sel.dataset.ini) { sel.dataset.ini = 1; mes = hoyM; }
@@ -2253,17 +2256,23 @@ function pintarBalance() {
   const tPrev = filasCat.reduce((t, [k]) => t + (Number(prev(k)) || 0), 0);
   // Ingresos del mes = facturas de ingresos emitidas (por su fecha de factura); base e IVA reales, no estimados
   const fac = facturas.filter((x) => !mes || (x.fecha && x.fecha.slice(0, 7) === mes));
-  const ing = r2(fac.reduce((t, x) => t + (+x.base || 0), 0));                  // ingreso sin IVA = base de las facturas
-  const ingTot = r2(fac.reduce((t, x) => t + (+x.total || 0), 0));             // ingreso con IVA = total de las facturas
-  const ivaRep = r2(ingTot - ing);                                             // IVA repercutido (real)
+  // + CONTADO y YAVOI: se cobran a mano y nunca llevan factura PDF, pero cuentan como ingreso real (criterio del usuario).
+  //   La línea de facturación guarda solo la base (importe, sin IVA); el IVA repercutido se estima al 21 %.
+  const manual = filas.filter((x) => CIAS_MANUAL.includes((x.compania || '').toUpperCase()) && +x.importe > 0 && (!mes || (x.fecha && x.fecha.slice(0, 7) === mes)));
+  const ing = r2(fac.reduce((t, x) => t + (+x.base || 0), 0) + manual.reduce((t, x) => t + (+x.importe || 0), 0));            // ingreso sin IVA
+  const ingTot = r2(fac.reduce((t, x) => t + (+x.total || 0), 0) + manual.reduce((t, x) => t + (+x.importe || 0) * 1.21, 0)); // ingreso con IVA (manual: base × 1,21)
+  const ivaRep = r2(ingTot - ing);                                             // IVA repercutido (real en facturas, estimado 21 % en los cobros a mano)
   const res = r2(ing - tG.base);
-  // Ingresos por compañía: una fila por compañía, suma de sus facturas
+  const nIng = fac.length + manual.length;
+  // Ingresos por compañía: una fila por compañía (facturas + cobros a mano)
   const porCia = new Map();
-  fac.forEach((x) => { const k = x.compania || 'SIGMA'; const r = porCia.get(k) || { base: 0, total: 0, n: 0 }; r.base += +x.base || 0; r.total += +x.total || 0; r.n++; porCia.set(k, r); });
+  const sumaCia = (k, base, total) => { const r = porCia.get(k) || { base: 0, total: 0, n: 0 }; r.base += base; r.total += total; r.n++; porCia.set(k, r); };
+  fac.forEach((x) => sumaCia(x.compania || 'SIGMA', +x.base || 0, +x.total || 0));
+  manual.forEach((x) => { const b = +x.importe || 0; sumaCia((x.compania || '').toUpperCase(), b, r2(b * 1.21)); });
   const filasCia = [...porCia].sort((a, b) => b[1].base - a[1].base || a[0].localeCompare(b[0]));
   $('#bal-cont').innerHTML = `
     <div class="kpis">
-      <div class="kpi"><b>${eur(ing)}</b><span>Ingresos sin IVA</span><small>${fac.length} factura${fac.length === 1 ? '' : 's'}</small></div>
+      <div class="kpi"><b>${eur(ing)}</b><span>Ingresos sin IVA</span><small>${nIng} factura${nIng === 1 ? '' : 's'}</small></div>
       <div class="kpi"><b>${eur(ingTot)}</b><span>Ingresos con IVA</span><small>total facturado</small></div>
       <div class="kpi"><b>${eur(r2(tG.base))}</b><span>Gastos sin IVA</span><small>${ok.length} factura${ok.length === 1 ? '' : 's'} confirmada${ok.length === 1 ? '' : 's'}</small></div>
       <div class="kpi ${res < 0 ? 'aviso' : ''}"><b>${eur(res)}</b><span>Resultado sin IVA</span><small>ingresos − gastos</small></div>
@@ -2272,7 +2281,7 @@ function pintarBalance() {
     <h3 class="bal-h3">Ingresos por compañía</h3>
     ${filasCia.length ? `<div class="tabla-km g-res"><table><thead><tr><th>Compañía</th><th class="num">Facturas</th><th class="num">Sin IVA</th><th class="num">Con IVA</th></tr></thead><tbody>
       ${filasCia.map(([k, r]) => `<tr><td>${esc(k)}</td><td class="num">${r.n}</td><td class="num">${eur(r2(r.base))}</td><td class="num"><b>${eur(r2(r.total))}</b></td></tr>`).join('')}
-      <tr class="tot"><td>Total ingresos</td><td class="num">${fac.length}</td><td class="num">${eur(ing)}</td><td class="num">${eur(ingTot)}</td></tr>
+      <tr class="tot"><td>Total ingresos</td><td class="num">${nIng}</td><td class="num">${eur(ing)}</td><td class="num">${eur(ingTot)}</td></tr>
     </tbody></table></div>` : '<p class="suave">Sin facturas de ingresos en este periodo.</p>'}
     <h3 class="bal-h3">Gastos por categoría</h3>
     ${filasCat.length ? `<div class="tabla-km g-res"><table><thead><tr><th>Categoría</th><th class="num">Facturas</th>${mes ? '<th class="num">Previsto</th>' : ''}<th class="num">Sin IVA</th><th class="num">IVA</th><th class="num">Con IVA</th>${mes ? '<th class="num">Diferencia</th>' : ''}</tr></thead><tbody>
