@@ -18,6 +18,11 @@ alter table public.partes
 alter table public.sigma_envios
   add column if not exists altas_datos jsonb;
 
+-- La restricción de 'tipo' no incluía 'altas' (sí 'repaso','informar_cita','tramitacion','confirmacion'): se amplía
+alter table public.sigma_envios drop constraint if exists sigma_envios_tipo_check;
+alter table public.sigma_envios add constraint sigma_envios_tipo_check
+  check (tipo = any (array['repaso','informar_cita','tramitacion','confirmacion','altas']));
+
 -- «↻ Leer de SIGMA» del paso 4 (solo lectura en el portal). Reusa el robot de lecturas sigma-fotos.
 create or replace function public.leer_altas_sigma(parte uuid) returns void
 language plpgsql security definer set search_path = public, privado as $$
