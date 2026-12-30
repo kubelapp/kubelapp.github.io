@@ -3341,10 +3341,10 @@ function estadoAltas(p) {
   if (env && env.estado === 'error') return ['parcial', 'Error en la acción'];
   if (!a || a.estado === 'error') return ['pend', a?.estado === 'error' ? 'No se pudo leer' : 'Sin comprobar'];
   if (a.estado === 'no_aplica') return ['na', 'No aplica'];
-  const dorm = (a.dormidas || []).length;
-  if ((a.dormidas || []).some((d) => d.reapertura_obligatoria)) return ['parcial', 'Dormidas: reapertura obligatoria'];
-  if (dorm) return ['parcial', `${dorm} dormida${dorm === 1 ? '' : 's'}`];
-  return ['ok', 'Sin dormidas'];
+  const pend = (a.dormidas || []).filter((d) => String(d.estado || '').toLowerCase() === 'dormida');
+  if (pend.some((d) => d.reapertura_obligatoria)) return ['parcial', 'Dormidas: reapertura obligatoria'];
+  if (pend.length) return ['parcial', `${pend.length} dormida${pend.length === 1 ? '' : 's'} sin gestionar`];
+  return ['ok', (a.dormidas || []).length ? 'Dormidas gestionadas' : 'Sin dormidas'];
 }
 function altasEnvio(p) {
   return (p.sigma_envios || []).filter((e) => e.tipo === 'altas' && e.estado !== 'descartado').sort((a, b) => b.creado_en.localeCompare(a.creado_en))[0] || null;
@@ -3388,6 +3388,15 @@ function panelAltas(p) {
 }
 
 function bloqueDormida(a, d, i, enCurso) {
+  // Ya gestionada (Anulada, o reactivada → deja de estar «Dormida»): se muestra el estado, sin formulario de acción.
+  if (String(d.estado || '').toLowerCase() !== 'dormida') {
+    const anulada = /anul/i.test(d.estado || '');
+    return `<div class="cf-campos" style="border-top:1px solid var(--linea);padding-top:8px;margin-top:8px">
+      <div style="flex:1 1 100%"><b>${esc(d.profesion || d.guild || '')}</b>
+        <span class="et ${anulada ? 'descartado' : 'enviado'}">${esc(d.estado || 'Gestionada')}</span>
+        <small>${d.fecha ? '· ' + esc(d.fecha) : ''}${d.motivo_anulacion ? ' · ' + esc(d.motivo_anulacion) : ''}</small></div>
+    </div>`;
+  }
   const soloAnular = a.solo_anular === true;
   const pidePregunta = a.autoasignar === true && (a.autoassign_profs || []).map((x) => String(x).toUpperCase()).includes(String(d.guild || '').toUpperCase());
   const id = (s) => `al-d${i}-${s}`;
