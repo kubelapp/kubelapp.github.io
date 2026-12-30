@@ -817,9 +817,17 @@ Deno.serve(async (req) => {
     }
     const admin = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, { auth: { persistSession: false } });
     // Disparo "y olvídate" (cron / aprobar): responde ya y sube en segundo plano para no retener el worker de pg_net.
+    // EXCEPCIÓN: si hay un «Leer de SIGMA» (confirmación) pendiente, se procesa en PRIMER PLANO. El paso 3 (Confirmación)
+    // necesita login + varias lecturas de SIGMA (~15-30 s) y el aislado de fondo (waitUntil) se apaga antes de terminar
+    // —el pase «ut» llega a guardarse pero el resultado del clasificador NO—, así que «Leer de SIGMA» se quedaba sin
+    // efecto en las confirmaciones completas (p. ej. RGA): la ficha seguía mostrando el estado anterior («0005 - No existen
+    // ejecuciones completadas») aunque el clasificador ya estuviera hecho. En primer plano se completa dentro del timeout
+    // de pg_net (150 s > TOPE_MS 95 s). Confirmación pendiente es algo puntual y lo lanza el usuario, así que no afecta al
+    // ritmo de las mañanas; las fotos/documentos siguen subiendo en segundo plano.
     // deno-lint-ignore no-explicit-any
     const er = (globalThis as any).EdgeRuntime;
-    if (er && typeof er.waitUntil === 'function') {
+    const { count: confirPend } = await admin.from('partes').select('id', { count: 'exact', head: true }).not('sigma_confir_pedir', 'is', null);
+    if (!confirPend && er && typeof er.waitUntil === 'function') {
       er.waitUntil(procesar(admin, s).catch((e) => console.error('sigma-fotos bg', e)));
       return json({ ok: true, encolado: true });
     }
