@@ -5,6 +5,9 @@
 // Marca los partes SIN PRIMER CONTACTO (Gestión repaso del portal + estado 15).
 // Marca las CADUCADAS / CADUCAN HOY (filtro Caducidad del listado: REDES, RESTO, CLIENTE) y cuándo salen.
 // También manda a SIGMA lo que la oficina ha aprobado en "Envíos a SIGMA" (Repaso e Informar citas).
+// v42 (30/12/2026): envíos tipo 'altas' (paso 4 · Altas y dormidas, SQL 64). enviarAltas lee el pase de altareparacion.php y
+//   postea asleep-action (activar/anular dormida) o registration-of-repairs-action (alta de un gremio), armando el payload como
+//   el componente <multiasistencia-alta-dormidas> (parse incluido). Al confirmar un servicio, pide releer las dormidas.
 // v37 (24/12/2026): además de los estados 6/16, se auto-descartan (sin error) los Repaso que SIGMA bloquea por
 //   «Estudio de presupuesto» y «Pendiente Calidad» (ver BLOQUEOS_ESTADO_REPASO).
 // v40 (24/12/2026): aplazado 3+ veces (código 1213) ya NO es error: SIGMA guarda el aplazamiento en ese mismo envío y solo
@@ -490,9 +493,10 @@ const API_REPASO = 'https://mawmods.plataforma-smart.com/me';
 const HORAS_REPASO = Array.from({ length: 28 }, (_, i) => String(28800 + i * 1800)); // 08:00 … 21:30
 const MOTIVOS_CITA: Record<string, string[]> = { V: ['609', '611', '604', '601'], I: ['706', '707', '708'], C: ['213', '215', '212', '214'] };
 type Envio = {
-  id: string; parte_id: string; tipo: 'repaso' | 'informar_cita' | 'tramitacion' | 'confirmacion'; motivo_codigo: string | null; motivo_texto: string | null;
+  id: string; parte_id: string; tipo: 'repaso' | 'informar_cita' | 'tramitacion' | 'confirmacion' | 'altas'; motivo_codigo: string | null; motivo_texto: string | null;
   fecha: string | null; hora: string | null; resolucion: string | null; resolucion_motivo: string | null;
-  cita_fecha: string | null; cita_hora: string | null; comentario: string; contacto_en?: string | null; confir_variante?: 'rapida' | 'completa' | null; confir_datos?: Record<string, unknown> | null; creado_en?: string; parte: { numero_servicio: string; sigma_cuenta: string; estado?: string };
+  cita_fecha: string | null; cita_hora: string | null; comentario: string; contacto_en?: string | null; confir_variante?: 'rapida' | 'completa' | null; confir_datos?: Record<string, unknown> | null;
+  altas_datos?: { subtipo?: string; payload?: Record<string, unknown>; resumen?: string } | null; creado_en?: string; parte: { numero_servicio: string; sigma_cuenta: string; estado?: string };
 };
 
 // Traduce los códigos de error del servicio de Repaso. Si el código no es conocido (p. ej. "68"),
@@ -1170,7 +1174,7 @@ async function revisarConfirmaciones(admin: SupabaseClient, s: Sesion, cuenta: s
     }
     if (!escribir) { if (est.estado === 'rapida' || est.estado === 'completa') out.borradores.push(`${n} (${est.estado})`); continue; }
     if (est.estado === 'confirmado') {
-      await admin.from('partes').update({ sigma_confirmado_en: new Date().toISOString() }).eq('id', i.parte_id).is('sigma_confirmado_en', null);
+      await admin.from('partes').update({ sigma_confirmado_en: new Date().toISOString(), sigma_altas_pedir: new Date().toISOString() }).eq('id', i.parte_id).is('sigma_confirmado_en', null);
       if (!out.confirmados.includes(n)) out.confirmados.push(n);
       // Si quedaba un borrador vivo de una variante completa, ya está hecha en el portal
       await admin.from('sigma_envios').update({ estado: 'enviado', resultado: 'Confirmación hecha en el portal (comprobado por el robot)', enviado_en: new Date().toISOString() })
@@ -1246,7 +1250,40 @@ async function revisarIva(admin: SupabaseClient, s: Sesion, ciaId: number, cuent
   return out;
 }
 
-const ORDEN_ENVIO: Record<string, number> = { informar_cita: 0, confirmacion: 1, repaso: 2, tramitacion: 3 };
+// ---------------------------------------------------------------- Altas y dormidas (pestaña altareparacion.php, SQL 64)
+// Web component <multiasistencia-alta-dormidas> con el mismo API JSON y el mismo pase (ut) que el Repaso/Confirmación.
+// La LECTURA la hace sigma-fotos; aquí van las ESCRITURAS, armadas en la oficina (payload = getRawValue del formulario
+// del componente) y reenviadas tal cual aplicando el mismo «parse» que hace el propio componente antes de postear:
+//   · Dormida → asleep-action  (parseAsleepActivationCommand: scheduleDate{day,month,year}; quita day/month/year/accion/fechaRealizacion/search)
+//   · Alta    → registration-of-repairs-action  (parseUpdateCommand: quita search)
+async function paseAltas(s: Sesion, n: string) {
+  const html = await s.pedir(`altareparacion.php?reparacion=${n}&modo=0`);
+  return (html.match(/<multiasistencia-alta-dormidas[^>]*\sut="([^"]+)"/i) || [])[1] || null;
+}
+// deno-lint-ignore no-explicit-any
+function cmdDormida(p: Record<string, any>) {
+  const o: Record<string, unknown> = { ...p, scheduleDate: { day: p.day, month: p.month, year: p.year } };
+  delete o.day; delete o.month; delete o.year; delete o.accion; delete o.fechaRealizacion; delete o.search;
+  return o;
+}
+function cmdAlta(p: Record<string, unknown>) { const o = { ...p }; delete o.search; return o; }
+async function enviarAltas(s: Sesion, e: Envio): Promise<string> {
+  const n = e.parte.numero_servicio;
+  const d = e.altas_datos || {};
+  const payload = (d.payload || {}) as Record<string, unknown>;
+  if (d.subtipo !== 'dormida' && d.subtipo !== 'alta') throw new Error('Acción de altas/dormidas desconocida');
+  const ut = await paseAltas(s, n);
+  if (!ut) throw new Error('No se pudo abrir la pestaña Altas y dormidas de este servicio');
+  await cargarTextosFnol();
+  const ruta = d.subtipo === 'dormida' ? 'asleep-action' : 'registration-of-repairs-action';
+  const cuerpo = d.subtipo === 'dormida' ? cmdDormida(payload) : cmdAlta(payload);
+  const j = await apiFnol(ut, ruta, cuerpo, true);
+  const codigos = (j?.metadata?.errorCodes || []) as { code?: unknown }[];
+  if (!j?.success) throw new Error(textoFnol(codigos));
+  return d.resumen || (d.subtipo === 'dormida' ? 'Dormida gestionada en SIGMA' : 'Gremio dado de alta en SIGMA');
+}
+
+const ORDEN_ENVIO: Record<string, number> = { informar_cita: 0, confirmacion: 1, altas: 2, repaso: 3, tramitacion: 4 };
 // v29 (05/11/2026): una función se corta a los 150 s (y varias peticiones pueden compartir el mismo trabajador, con un solo reloj).
 // Antes se reservaba toda la cola de golpe: con muchos envíos a la vez, los últimos quedaban en «enviando» sin haberse intentado
 // y acababan en «Envío interrumpido». Ahora se reserva de uno en uno y solo mientras quede tiempo: lo demás sigue en «aprobado»
@@ -1298,8 +1335,11 @@ async function procesarEnvios(admin: SupabaseClient, cuenta: string, nombre: str
       if (fallidos.has(e.parte_id) && e.tipo !== 'tramitacion') throw new Error('No se envió porque falló el envío anterior de este servicio');
       if (e.tipo === 'repaso' && e.parte.estado === 'cerrado') throw new Error(CODIGOS_REPASO['3057']);
       const r = e.tipo === 'repaso' ? await enviarRepaso(s!, e) : e.tipo === 'tramitacion' ? await enviarTramitacion(s!, e)
-        : e.tipo === 'confirmacion' ? await enviarConfirmacion(s!, e) : await enviarInformarCita(s!, e);
-      if (e.tipo === 'confirmacion') await admin.from('partes').update({ sigma_confirmado_en: new Date().toISOString() }).eq('id', e.parte_id);
+        : e.tipo === 'confirmacion' ? await enviarConfirmacion(s!, e) : e.tipo === 'altas' ? await enviarAltas(s!, e) : await enviarInformarCita(s!, e);
+      // Al confirmar, pide releer las altas/dormidas: tras la confirmación el portal puede pedir gestionarlas (dormidas)
+      if (e.tipo === 'confirmacion') await admin.from('partes').update({ sigma_confirmado_en: new Date().toISOString(), sigma_altas_pedir: new Date().toISOString() }).eq('id', e.parte_id);
+      // Tras una acción de altas/dormidas, relee el estado del paso 4 para que la oficina vea el resultado
+      if (e.tipo === 'altas') await admin.from('partes').update({ sigma_altas_pedir: new Date().toISOString() }).eq('id', e.parte_id);
       if (e.tipo === 'repaso') await admin.from('partes').update({ sigma_iva_pendiente: null, sigma_iva_revisado_en: new Date().toISOString(), sigma_pide_contacto: false }).eq('id', e.parte_id);
       await admin.from('sigma_envios').update({ estado: 'enviado', resultado: r, enviado_en: new Date().toISOString(), intentos: 1 }).eq('id', e.id);
       await admin.from('partes').update({ sigma_ficha_en: null }).eq('id', e.parte_id); // releer la ficha en la próxima pasada

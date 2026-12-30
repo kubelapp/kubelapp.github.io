@@ -1,4 +1,8 @@
-// KUBEL — Robot sigma-fotos (v8, 24/12/2026). v8: BORRA Documentos Asociados en SIGMA (cola documentos_sigma.sigma_borrar_pedir):
+// KUBEL — Robot sigma-fotos (v9, 30/12/2026). v9: paso 4 · Altas y dormidas (altareparacion.php = web component
+//   <multiasistencia-alta-dormidas>, mismo API/ut que la Confirmación): «Leer de SIGMA» (partes.sigma_altas_pedir, SQL 64)
+//   lee gremios implicados (guilds-involved), dormidas (asleep-initial-data) y opciones de alta (registration-of-repairs-initial-data)
+//   y lo cachea en partes.sigma_altas; ?veraltas=N&cuenta= = diagnóstico de solo lectura.
+// v8 (24/12/2026). v8: BORRA Documentos Asociados en SIGMA (cola documentos_sigma.sigma_borrar_pedir):
 //   abre docservicio.php, marca «marcado[]» + «borrardocumentos», confirma que ya no está y borra la fila + el fichero de Storage;
 //   si el portal ya no lo tenía (fantasma: subió bien y SIGMA lo retiró), lo da por borrado. El albarán no se borra desde aquí.
 // v7 (07/11/2026). v7: paso 2 · Confirmación: «Leer de SIGMA» (partes.sigma_confir_pedir, SQL 36)
@@ -429,6 +433,55 @@ async function leerConfirmacion(ut: string, n: string): Promise<Record<string, u
     } : { error: codigosFnol(so).join(' · ') || 'fnol-data-sorter no respondió' } };
 }
 
+// ---------- SQL 64 · Paso 4 · Altas y dormidas (altareparacion.php = web component <multiasistencia-alta-dormidas>) ----------
+// Mismo API JSON (plataforma-smart.com/me, Bearer ut, Version 3.0.0) y el MISMO pase que la Confirmación (scope "components",
+// común a toda la cuenta). Tres lecturas de solo lectura: gremios implicados, dormidas y opciones de alta de un gremio.
+async function paseAltas(s: Sesion, n: string) {
+  for (let i = 0; i < 3; i++) {
+    if (i) { await esperar(2500); try { await s.pedir(`repasos1.php?reparacion=${n}`); } catch { /* da igual */ } }
+    const r = await fetch(BASE + `altareparacion.php?reparacion=${n}&modo=0`, { headers: { 'User-Agent': UA, Referer: BASE + `repasos1.php?reparacion=${n}`, Cookie: [...s.cookies].map(([k, v]) => `${k}=${v}`).join('; ') }, signal: AbortSignal.timeout(25000) });
+    const html = dec.decode(await r.arrayBuffer());
+    const ut = (html.match(/<multiasistencia-alta-dormidas[^>]*\sut="([^"]+)"/i) || [])[1];
+    if (ut) return ut;
+  }
+  return null;
+}
+// deno-lint-ignore no-explicit-any
+function resumenAltas(g: any, a: any, r: any) {
+  const ad = a?.data || {}, rd = r?.data || {}, va = ad.viewData || {}, vr = rd.viewData || {};
+  return {
+    gremios: ((g?.data?.guildsInvolved || []) as Record<string, unknown>[]).map((x) => ({
+      codigo: x.guildCode, profesion: x.profession, estado: x.status, fecha: x.dateCompleted, descripcion: x.description })),
+    dormidas: ((ad.asleepList || []) as Record<string, unknown>[]).map((x) => ({
+      guild: x.guild, profesion: x.professionName, estado: x.status, fecha: x.dateDone, orden: x.order,
+      reapertura_obligatoria: String(x.mandatoryReopen) === '1', descripcion: x.description, motivo_anulacion: x.reasonCancel })),
+    solo_anular: ad.onlyCancel === true,
+    autoasignar: ad.allowAutoassignQuestion === true,
+    autoassign_profs: ((ad.autoassignProfs || []) as Record<string, unknown>[]).map((x) => x.profCode),
+    motivos_anular: va.reasonsCancelList || [],
+    motivos_no_agendar: va.reasonsNotToScheduleList || [],
+    alta: {
+      profesiones: ((vr.professionList || []) as Record<string, unknown>[]).filter((x) => x.value),
+      tipos_servicio: rd.serviceType?.serviceTypeList || [],
+      tipo_servicio: rd.serviceType?.type ?? null,
+      implicados: rd.involvedList || [],
+      pide_implicado: !!rd.displayRequestThirdPartyFormField,
+      pide_tarjeta: !!rd.displayCardFormField,
+      motivos_no_agendar: vr.reasonsNotToScheduleList || [],
+    },
+    reparacion: ad.reparationData || rd.reparationData || null,
+  };
+}
+async function leerAltas(ut: string, n: string): Promise<Record<string, unknown>> {
+  const g = await fnolApi(ut, 'guilds-involved', { reparation: n });
+  const a = await fnolApi(ut, 'asleep-initial-data', { reparation: n });
+  let r = null;
+  try { r = await fnolApi(ut, 'registration-of-repairs-initial-data', { reparation: n }); }
+  catch (err) { if ((err as Error).message === 'UT_CADUCADO') throw err; } // el resto de errores: el bloque de alta queda vacío
+  if (!a?.success && !g?.success) return { estado: 'no_aplica', motivo: codigosFnol(a).join(' · ') || codigosFnol(g).join(' · ') || 'El portal no da los datos de altas/dormidas' };
+  return { estado: 'ok', ...resumenAltas(g, a, r) };
+}
+
 async function procesar(admin: SupabaseClient, secreto: string) {
   const t0 = Date.now();
   const ahora = () => new Date().toISOString();
@@ -585,6 +638,32 @@ async function procesar(admin: SupabaseClient, secreto: string) {
     if (eUpd) { // si aun saneado no se puede guardar, no dejarlo releyendo en bucle: registrar el motivo y limpiar la petición
       await admin.from('partes').update({ sigma_confir: { estado: 'error', error: 'No se pudo guardar la lectura de SIGMA: ' + eUpd.message, leido: ahora() }, sigma_confir_en: ahora(), sigma_confir_pedir: null }).eq('id', p.id);
     }
+    leidos++;
+  }
+
+  // 4) SQL 64: «Leer de SIGMA» del paso 4 · Altas y dormidas (partes.sigma_altas_pedir). Solo lectura.
+  while (Date.now() - t0 < TOPE_MS) {
+    const { data: ps } = await admin.from('partes').select('id, numero_servicio, sigma_cuenta').not('sigma_altas_pedir', 'is', null).limit(1);
+    if (!ps?.length) break;
+    const p = ps[0];
+    const cuenta = p.sigma_cuenta ?? '';
+    let r: Record<string, unknown> | null = null;
+    try {
+      if (!CUENTAS[cuenta]) throw new Error('El servicio no tiene cuenta de SIGMA');
+      const ut = await utCacheado(admin, cuenta); // el pase de la Confirmación vale también aquí (scope "components")
+      if (ut) {
+        try { r = await leerAltas(ut, p.numero_servicio); }
+        catch (err) { if ((err as Error).message !== 'UT_CADUCADO') throw err; }
+      }
+      if (!r) {
+        const utNuevo = await paseAltas(await ses.de(cuenta), p.numero_servicio);
+        if (!utNuevo) throw new Error('No se pudo abrir la pestaña Altas y dormidas de este servicio');
+        await guardarUt(admin, cuenta, utNuevo);
+        r = await leerAltas(utNuevo, p.numero_servicio);
+      }
+    } catch (err) { r = { estado: 'error', error: (err as Error).message }; }
+    const { error: eUpd } = await admin.from('partes').update({ sigma_altas: sinControles({ ...r, leido: ahora() }), sigma_altas_en: ahora(), sigma_altas_pedir: null }).eq('id', p.id);
+    if (eUpd) await admin.from('partes').update({ sigma_altas: { estado: 'error', error: 'No se pudo guardar la lectura de SIGMA: ' + eUpd.message, leido: ahora() }, sigma_altas_en: ahora(), sigma_altas_pedir: null }).eq('id', p.id);
     leidos++;
   }
 
@@ -746,6 +825,13 @@ Deno.serve(async (req) => {
       const utDiag = await paseConfir(await ses.de(url.searchParams.get('cuenta') || 'VLL'), verconfir2);
       if (!utDiag) return json({ error: 'No se pudo abrir la pestaña Confirmación de este servicio' });
       return json(await leerConfirmacion(utDiag, verconfir2));
+    }
+    const veraltas = url.searchParams.get('veraltas');
+    if (veraltas) { // SQL 64: lo mismo que guarda «Leer de SIGMA» del paso 4, sin guardar nada (diagnóstico de solo lectura)
+      const ses = new Sesiones();
+      const utDiag = await paseAltas(await ses.de(url.searchParams.get('cuenta') || 'VLL'), veraltas);
+      if (!utDiag) return json({ error: 'No se pudo abrir la pestaña Altas y dormidas de este servicio' });
+      return json(await leerAltas(utDiag, veraltas));
     }
     // v6.1 (07/11): diagnóstico de SOLO LECTURA de la Confirmación completa (confirval.php y clasificador de daños).
     //   ?verclasi=N&cuenta=VLL → atributos del componente, scripts, fnol-initial-data en bruto, urlWs y urlClasi.
