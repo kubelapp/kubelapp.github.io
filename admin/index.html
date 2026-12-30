@@ -794,13 +794,13 @@ function modalLinea(id) {
       <div><label>Operario</label><input id="l-op" list="l-ops" value="${esc(x.operario || '')}"><datalist id="l-ops">${ops.map((o) => `<option value="${esc(o)}">`).join('')}</datalist></div></div>
     <div class="dos"><div><label>Compañía</label><input id="l-cia" list="l-cias" value="${esc(x.compania || '')}" ${x.compania === 'CONTADO' ? 'disabled' : ''}><datalist id="l-cias">${cias.map((o) => `<option value="${esc(o)}">`).join('')}</datalist></div>
       <div><label>Gasto real</label><input id="l-gasto" inputmode="decimal" value="${x.gasto_real == null ? '' : String(x.gasto_real).replace('.', ',')}"></div></div>
-    <div class="check"><input type="checkbox" id="l-contado" ${x.compania === 'CONTADO' ? 'checked' : ''} onchange="marcarContado(this.checked)"><span>Contado (cobro directo del cliente) · fija la compañía en CONTADO</span></div>
     <div class="dos"><div><label>Importe sin IVA</label><input id="l-base" inputmode="decimal" value="${x.importe == null ? '' : String(x.importe).replace('.', ',')}"></div>
       <div><label>Con IVA (21 %)</label><input id="l-total" inputmode="decimal" value="${x.importe == null ? '' : numTxt(r2(Number(x.importe) * IVA))}"></div></div>
     <input type="hidden" id="l-pct" value="21">
     <label>Factura</label><input id="l-fac" value="${esc(x.factura || '')}">
     <label>Comentario</label><input id="l-com" value="${esc(x.comentario || '')}">
     <div class="check"><input type="checkbox" id="l-liq" ${x.liquidado ? 'checked' : ''}><span>LIQUIDADO</span></div>
+    <div class="check"><input type="checkbox" id="l-contado" ${x.compania === 'CONTADO' ? 'checked' : ''} onchange="marcarContado(this.checked)"><span>Contado (cobro directo del cliente) · fija la compañía en CONTADO</span></div>
     ${x.factura_importe != null ? `<p class="sub">Importe en la factura de compañía: <b>${eur(x.factura_importe)}</b></p>` : ''}
     <div id="m-error" class="error"></div>
     <div class="acciones">${id ? `<button class="sec" style="border-color:var(--peligro);color:var(--peligro);margin-right:auto" onclick="borrarLinea('${id}')">Borrar</button>` : ''}
