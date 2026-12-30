@@ -785,15 +785,16 @@ function modalLinea(id) {
   const ops = [...new Set(filas.map((f) => f.operario).filter(Boolean))].sort();
   const cias = [...new Set([...CIAS_FAC, ...filas.map((f) => f.compania).filter(Boolean)])];
   abrirModal(`
-    <h3>${id ? 'Servicio ' + esc(x.servicio) : 'Nueva línea'}</h3>
+    <h3>${id ? 'Servicio ' + esc(x.servicio || '(sin nº)') : 'Nueva línea'}</h3>
     ${id ? `<div class="sub">${x.origen === 'auto' ? (x.compania === 'ONRED' ? 'Entró sola con la visita hecha' + (x.importe_origen === 'onred' ? ' · importe de la Valoración de ONRED' : ' · importe pendiente de la Valoración de ONRED') : x.compania && x.compania !== 'SIGMA' ? 'Entró sola al cerrarse en KUBEL' : 'Entró sola al cerrarse en SIGMA') : x.origen === 'excel' ? 'Del Excel antiguo' : x.origen === 'factura' ? 'Añadida desde una factura' : x.origen === 'tasho' ? 'Entró sola desde «Trabajos realizados» de TASHO' : 'Añadida a mano'}${x.importe_nota ? ' · ' + esc(x.importe_nota) : ''}${x.tasho_liquidado_en ? ' · liquidado por TASHO («facturado»)' : ''}${x.liquidado_en ? ' · liquidado el ' + fecha(x.liquidado_en) : ''}${x.cerrado_por ? ` · cerrado por <b>${esc(x.cerrado_por)}</b>${x.cerrado_en ? ' el ' + fecha(x.cerrado_en) : ''}` : ''}</div>` : ''}
     <div class="dos"><div><label>Fecha</label><input type="date" id="l-fecha" value="${esc(x.fecha || '')}"></div>
       <div><label>Servicio</label><input id="l-serv" value="${esc(x.servicio || '')}"></div></div>
     <label>Dirección</label><input id="l-dir" value="${esc(x.direccion || '')}">
     <div class="dos"><div><label>Provincia</label><select id="l-prov">${['', 'VALLADOLID', 'PALENCIA'].map((p) => `<option ${p === (x.provincia || '') ? 'selected' : ''}>${p}</option>`).join('')}</select></div>
       <div><label>Operario</label><input id="l-op" list="l-ops" value="${esc(x.operario || '')}"><datalist id="l-ops">${ops.map((o) => `<option value="${esc(o)}">`).join('')}</datalist></div></div>
-    <div class="dos"><div><label>Compañía</label><input id="l-cia" list="l-cias" value="${esc(x.compania || '')}"><datalist id="l-cias">${cias.map((o) => `<option value="${esc(o)}">`).join('')}</datalist></div>
+    <div class="dos"><div><label>Compañía</label><input id="l-cia" list="l-cias" value="${esc(x.compania || '')}" ${x.compania === 'CONTADO' ? 'disabled' : ''}><datalist id="l-cias">${cias.map((o) => `<option value="${esc(o)}">`).join('')}</datalist></div>
       <div><label>Gasto real</label><input id="l-gasto" inputmode="decimal" value="${x.gasto_real == null ? '' : String(x.gasto_real).replace('.', ',')}"></div></div>
+    <div class="check"><input type="checkbox" id="l-contado" ${x.compania === 'CONTADO' ? 'checked' : ''} onchange="marcarContado(this.checked)"><span>Contado (cobro directo del cliente) · fija la compañía en CONTADO</span></div>
     <div class="dos"><div><label>Importe sin IVA</label><input id="l-base" inputmode="decimal" value="${x.importe == null ? '' : String(x.importe).replace('.', ',')}"></div>
       <div><label>Con IVA (21 %)</label><input id="l-total" inputmode="decimal" value="${x.importe == null ? '' : numTxt(r2(Number(x.importe) * IVA))}"></div></div>
     <input type="hidden" id="l-pct" value="21">
@@ -806,16 +807,19 @@ function modalLinea(id) {
       <button onclick="guardarLinea(${id ? `'${id}'` : ''})">${id ? 'Guardar' : 'Añadir'}</button></div>`);
   enlazarIva('l');
 }
+function marcarContado(c) { const cia = $('#l-cia'); if (c) { cia.value = 'CONTADO'; cia.disabled = true; } else { cia.disabled = false; } }
 async function guardarLinea(id) {
   const impo = leerImportes('l'); const gasto = $('#l-gasto').value.trim();
   if (impo.error) return ($('#m-error').textContent = impo.error);
+  const contado = $('#l-contado').checked;
+  const serv = $('#l-serv').value.trim();
   const d = {
-    fecha: $('#l-fecha').value || null, servicio: $('#l-serv').value.trim(), direccion: $('#l-dir').value.trim().toUpperCase() || null,
-    provincia: $('#l-prov').value || null, operario: $('#l-op').value.trim().toUpperCase() || null, compania: $('#l-cia').value.trim().toUpperCase() || null,
+    fecha: $('#l-fecha').value || null, servicio: serv || (contado ? 'CONTADO' : ''), direccion: $('#l-dir').value.trim().toUpperCase() || null,
+    provincia: $('#l-prov').value || null, operario: $('#l-op').value.trim().toUpperCase() || null,
+    compania: contado ? 'CONTADO' : ($('#l-cia').value.trim().toUpperCase() || null),
     importe: impo.base, gasto_real: gasto ? aNum(gasto) : null, factura: $('#l-fac').value.trim() || null,
     comentario: $('#l-com').value.trim() || null, liquidado: $('#l-liq').checked,
   };
-  if (!d.servicio) return ($('#m-error').textContent = 'Falta el nº de servicio.');
   if (gasto && d.gasto_real == null) return ($('#m-error').textContent = 'Importe no válido.');
   const x = id ? filas.find((f) => f.id === id) : null;
   if (!x || Number(x.importe) !== d.importe) d.importe_origen = d.importe == null ? null : 'manual';
